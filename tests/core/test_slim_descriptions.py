@@ -60,7 +60,10 @@ class TestSlimPass:
             # the pre-existing tools measured ~8,495, 5 tokens under the old bar.
             # 8.6k -> 8.7k (2026-10-05): respond.snapshot_evidence (live-response
             # snapshot-at-detection) adds a one-line slimmed description (~20 tok).
-            assert total / 4 < 8700, f"description mass regressed: ~{total//4} tokens"
+            # 8.7k -> 9.0k (2026-11-10): the DAIR waypoint tools (dair.verify,
+            # dair.exit_decision, dair.scope_status, misc.record_recommendation)
+            # add four one-line slimmed descriptions (~205 tok).
+            assert total / 4 < 9000, f"description mass regressed: ~{total//4} tokens"
         asyncio.run(run())
 
     def test_overrides_target_existing_tools(self, server_mcp):

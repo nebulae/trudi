@@ -41,7 +41,7 @@ OVERRIDES: dict[str, str] = {
         "input_call_ids. Returns directives (priority_tools = the binding work "
         "order, curiosity_budget) and phase transitions. Declare observed_hosts / "
         "observed_principals (typed) so candidate pivots are diffed structurally; "
-        "declare the case_question typed on first Triage."
+        "declare the case_question typed on first Verify."
     ),
     "reason_evaluate_finding": (
         "Adversarial fact-check before recording a CONFIRMED/LIKELY finding. "
@@ -58,7 +58,7 @@ OVERRIDES: dict[str, str] = {
     ),
     "reason_hypothesize": (
         "Generate competing hypotheses for an observation (hypothesis_kind: "
-        "case_question at Triage start, distinct_principal for any new "
+        "case_question at Verify start, distinct_principal for any new "
         "account/identity, mechanism, coverage_gap). Capture each hypothesis_id "
         "and route resolving findings back via tested_hypothesis_id. Requires "
         "input_call_ids."

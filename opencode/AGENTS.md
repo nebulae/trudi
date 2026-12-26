@@ -64,8 +64,36 @@ rule (evidence path, gates, typed claims, citability) applies unchanged.
 
 ## DAIR execution loop (DAIR prescribes; you execute)
 
-Phases: Triage → Collect → Analyze → Scan → Report (recursive, not linear — any
-phase can push back to an earlier one when a material gap appears).
+Stages — the Dynamic Approach to Incident Response (DAIR) as a READ-ONLY
+forensic examination runs it:
+`Verify → [ Scope → Collect → Analyze → Recommend ]* → Debrief`
+(DAIR's Verify & Triage, Scope, Contain, Eradicate, Recover, Debrief). Nothing is
+ever contained, eradicated or recovered, so the loop's stages are named for what
+is done: Collect = collect and preserve evidence, Analyze = investigate + root
+cause, Recommend = typed recommendations (`misc.record_recommendation`, each
+citing a CONFIRMED/LIKELY finding). Never act on a system or modify evidence.
+The bracketed loop repeats until a pass surfaces nothing new; Scope is first in
+every pass and only LOCATES (inventory, searches, listings) — parsing is
+Collect, working out what an indicator means is Analyze.
+
+- **Keep Verify light.** A handful of targeted lookups; no whole-artifact
+  extractors (full $MFT, whole event log, all Prefetch, mail/chat export) before
+  the verdict.
+- **Verify & Triage is a gate.** Leave it only with `dair.verify(verdict=
+  "continue"|"stop"|"defer", premise, rationale, risk="low"|"medium"|"high"|
+  "critical", evidence_call_ids=[…])`. continue → Scope (pass 1); stop (+
+  `classification`, `window`) → Debrief close-out; defer (+ `missing`) stays. A push
+  without a verdict is refused (`verdict_required`).
+- **Iteration:** a malicious/suspicious IOC (`misc.record_ioc`) or a declared
+  host / forced principal first recorded AFTER a pass's Scope sends Recommend/Debrief
+  back to Scope (`loop_iteration_trigger`) — sweep it across all evidence.
+- **Root cause is required** before Debrief: a finding typed
+  `category="initial_access"` / `act="initial_access"`, or
+  `misc.record_disposition(target_kind="root_cause", target_id="initial_access",
+  reason="inapplicable"|"evidence_unavailable"|"undetermined"|"out_of_scope")`.
+- **Loop exit:** unattended runs need no call (recorded as `unattended_default`);
+  in pilot mode ask the operator, then `dair.exit_decision(rationale,
+  operator_text=<their words>)`. `dair.scope_status()` shows the scope ledger.
 
 1. `dair_assess(tool_results_summary, phase_stack, case_context, input_call_ids)` →
    receive `directives.priority_tools` + `curiosity_budget`.
@@ -73,7 +101,7 @@ phase can push back to an earlier one when a material gap appears).
 3. After the work order: up to `curiosity_budget` read-only probes of your own
    choosing, each logged via `misc.record_curiosity_probe(rationale, input_call_ids)`.
 4. Summarize results (3–5 sentences) → call `dair_assess` again. Repeat.
-5. Investigation ends only when DAIR returns `next_phase: "Report"`.
+5. Investigation ends only when the server-recorded phase is `Debrief` and the report is written.
 
 `phase_stack` is a JSON list of `{phase, entry_reason, depth}` maintained across
 calls (`push`/`pop`/`stay` per the response). Pass
@@ -84,20 +112,24 @@ Declare what a batch surfaced, typed: `observed_hosts=[…]`,
 `observed_principals=[{"name", "cue": "created"|"interactive_logon"|"network_logon"|
 "correspondent"|"other", "call_ids"}]`. A `created`/`interactive_logon` cue on an
 unseen principal is a FORCED candidate: bind it with a session artifact, exclude it
-with evidence, or park it via disposition — before Report.
+with evidence, or park it via disposition — before Debrief.
 
 Directives are binding: `priority_tools` next in order; respect `skip_tools`,
 `focus_pids`, `focus_paths`. When `reason.hypothesize` output names concrete
 searches/artifacts in its text, convert them to tool calls and queue them even if
-its `priority_tools` is empty. Triage max-pass cap: after 3 consecutive
+its `priority_tools` is empty. Verify max-pass cap: after 3 consecutive
 `stay` responses with no open verification challenge, log
-`misc.record_self_correction(trigger="dair_max_pass_cap")` and push Collect manually.
-Report is refused server-side until findings exist AND Collect + Analyze (+ Scan when
-host pivots exist) appear in the trace's phase history.
+`misc.record_self_correction(trigger="dair_max_pass_cap")` and record the verdict
+with `dair.verify`. A not-ready `reason.pre_report_check` does NOT move the phase: settle what a
+disposition or correction can in Debrief; running a forensic tool or recording a
+new finding there moves the phase to Collect — pop back to Debrief afterwards.
+Debrief is refused server-side until findings exist AND Scope +
+Collect + Analyze (+ Recommend when a malicious IOC is recorded) appear in the
+trace's phase history.
 
 ## Reason checkpoints (mandatory)
 
-- `reason.hypothesize` — on the case question at Triage start; on every suspicious
+- `reason.hypothesize` — on the case question at Verify start; on every suspicious
   artifact in Analyze; whenever a new account/identity appears (frame it as a
   SEPARATE principal: `hypothesis_kind="distinct_principal"`,
   `contested_principals=[…]`); on any artifact that contradicts the working
@@ -115,11 +147,12 @@ host pivots exist) appear in the trace's phase history.
   intended, collect the named missing classes or record at the reachable tier.
 - `reason.cite_check` — before recording findings with concrete claims (paths, IPs,
   hashes, technique IDs).
-- Before Report, call `reason.readiness_status` to settle deterministic prerequisites.
+- Before Debrief, call `reason.readiness_status` to settle deterministic prerequisites.
   Call `reason.audit_findings` explicitly for new substantive narration; unchanged audits are cached.
-- Report phase: `reason.synthesize(findings=<narrative>)` → `reason.pre_report_check`
+- Debrief phase: `reason.synthesize(findings=<narrative>)` → `reason.pre_report_check`
   → resolve ALL `blocking_issues` with evidence or typed dispositions (never
-  wording) → `misc.export_execution_log("./reports/<case_id>_trace")` →
+  wording) → `misc.export_execution_log("./reports/<case_id>_trace")` (also writes the
+  replay script `<case_id>_replay.sh`; your `_note` text is its per-step "why") →
   `misc.write_final_report`. Approval expires when relevant state changes. Repeated review
   rounds never waive factual blockers; resolve structured issue IDs with evidence or a
   reviewed correction. `supersedes` must target the current revision of the same claim;
@@ -179,7 +212,7 @@ evidence_unavailable|out_of_scope`; `correspondent` → `noise|out_of_scope|excl
 `absent_from_evidence`; `hypothesis` → `refuted*|excluded*|evidence_unavailable`;
 `host` → `out_of_scope|evidence_unavailable|excluded*`. (* = must cite successful
 evidence calls.) Every contested principal reaches CONFIRMED/REFUTED/SAME-AS or a
-typed park before Report — `pre_report_check` blocks otherwise.
+typed park before Debrief — `pre_report_check` blocks otherwise.
 
 ## Investigation discipline (all server-checked)
 
@@ -232,4 +265,5 @@ typed park before Report — `pre_report_check` blocks otherwise.
 Velociraptor-backed live cases (`monitor.*`/`respond.*`) use per-investigation
 traces and operator-gated containment — full detail in
 `~/trudi/docs/live-monitoring.md`. Static forensic investigations never execute
-response actions; Improve & Response are recommendations in the final report only.
+response actions; containment, eradication and recovery are typed recommendations
+(`misc.record_recommendation`) rendered in the final report only.

@@ -12,7 +12,7 @@ def test_structured_reason_item_is_control_plane_and_tool_items_resolve(tmp_path
     assert _item_tool(str(item)) == "reason.hypothesize"
     log = ExecutionLog()
     log.configure("WI", str(tmp_path / "t.json"), save_session=False)
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "",
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "",
                          directives={"priority_tools": [item, {"tool": "ez.pecmd", "args": {}}]})
     assert unrun_priority_tools(log._entries) == ["ez.pecmd"] or \
         any("pecmd" in x for x in unrun_priority_tools(log._entries))
@@ -41,7 +41,7 @@ def test_present_unparseable_closes_a_comms_store(tmp_path):
     from tools._readiness import assess_readiness
     log = ExecutionLog()
     log.configure("CS", str(tmp_path / "t.json"), save_session=False)
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     ev = log.record_tool_call("fls -r img", True, False, 0, 0,
                               stdout_excerpt="Users/x/AppData/Roaming/Telegram Desktop/tdata")
     log.record_finding("data delivered", "SUSPECTED", "t",

@@ -181,8 +181,8 @@ After the run, open the chain view (`reports/chain_view.html`) and confirm:
 
 1. **Live tool calls appear in the chain.** Each `live_*` call shows up as a
    `tool_batch` with `source: "ssh_runner"` in the trace JSON entries.
-2. **Phase strip is populated.** `STATE 1 · Triage` exists from entry #1
-   (Triage defaulting works for live data too).
+2. **Phase strip is populated.** `STATE 1 · Verify` exists from entry #1
+   (Verify defaulting works for live data too).
 3. **Findings link to live tool calls.** Each finding's `linked_call_id`
    points at the `_trudi_call_id` of the relevant `live_*` call.
 4. **Attribution wires up.** The `attribute_actors` block has incoming

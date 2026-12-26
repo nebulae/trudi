@@ -11,7 +11,7 @@ on their trace entry. A file is READ when a read.output call names it, and
 SETTLED when a source disposition names the file or its directory
 (misc.record_disposition(target_kind="source", target_id=<path>,
 reason="inapplicable"|"out_of_scope")). The rest are leads: DAIR sees them from
-Collect on, pre_report_check warns, the report lists them. Never a blocker.
+Scope on, pre_report_check warns, the report lists them. Never a blocker.
 """
 from __future__ import annotations
 
@@ -135,8 +135,9 @@ def unread(entries: list) -> list[dict]:
 
 
 def dair_block(entries: list, phase: str, limit: int = 25) -> str:
-    """DAIR lead block: unread parsed tables, from Collect on."""
-    if phase not in ("Collect", "Analyze", "Scan", "Report"):
+    """DAIR lead block: unread parsed tables, once the loop is under way."""
+    from core.dair_phases import canonical, VERIFY
+    if canonical(phase) in ("", VERIFY):
         return ""
     items = unread(entries)
     if not items:

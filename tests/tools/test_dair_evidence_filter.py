@@ -22,7 +22,7 @@ def _case(tmp_path, evidence_files=("capture.pcap",)):
     return l
 
 
-def _raw(tools, challenges=(), phase="Triage", stack="stay", next_phase="", transition=False):
+def _raw(tools, challenges=(), phase="Verify", stack="stay", next_phase="", transition=False):
     return "RESULT:\n" + json.dumps({"assessment": {
         "phase_rationale": "r", "current_phase": phase, "stack_action": stack,
         "transition_recommended": transition, "next_phase": next_phase,
@@ -106,14 +106,14 @@ def test_stamped_kinds_clear_orders_recorded_before_the_filter(tmp_path):
     named tools the case cannot feed; once a dair entry stamps the determined
     evidence kinds, they no longer count as unrun or open."""
     l = _case(tmp_path)
-    l.record_dair_call("Triage", "r", False, "", "", "stay", "",
+    l.record_dair_call("Verify", "r", False, "", "", "stay", "",
                        verification_challenges=[{"claim": "Prefetch shows x.exe ran",
                                                  "challenge_method": "ez.pecmd",
                                                  "verified": None}],
                        directives={"priority_tools": ["ez.pecmd", "net.ngrep_search"]})
     assert any("pecmd" in x for x in unrun_priority_tools(l._entries))
     assert open_challenge_issues(l._entries)
-    l.record_dair_call("Triage", "r", False, "", "", "stay", "",
+    l.record_dair_call("Verify", "r", False, "", "", "stay", "",
                        extra={"evidence_kinds": ["pcap"], "evidence_determined": True})
     issues = unrun_priority_tools(l._entries)
     assert issues and not any("pecmd" in x for x in issues) and any("ngrep" in x for x in issues)
@@ -123,7 +123,7 @@ def test_stamped_kinds_clear_orders_recorded_before_the_filter(tmp_path):
 
 def test_collect_backfill_skips_tools_the_evidence_cannot_feed(tmp_path):
     l = _case(tmp_path)
-    l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     l.record_finding("x present", "SUSPECTED", "t")
     r, _ = _assess(l, _raw([], phase="Collect"))
     # PCAP-only: the Windows-artifact lifecycle backfill has nothing runnable → advance
@@ -133,7 +133,7 @@ def test_collect_backfill_skips_tools_the_evidence_cannot_feed(tmp_path):
 
 def test_refused_transition_lists_the_whole_phase_work_order(tmp_path):
     l = _case(tmp_path, ("disk.E01",))
-    l.record_dair_call("Triage", "", True, "Collect", "", "push", "",
+    l.record_dair_call("Verify", "", True, "Collect", "", "push", "",
                        directives={"priority_tools": ["ez.pecmd", "ez.lecmd"]})
     l.record_dair_call("Collect", "", False, "", "", "stay", "",
                        directives={"priority_tools": ["ez.jlecmd"]})

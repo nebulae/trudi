@@ -3,6 +3,7 @@ from unittest.mock import patch
 from core.execution_log import ExecutionLog
 from tools._gates._claims import normalize_claim, CATEGORIES, ACTS
 from tools._gates._lifecycle import coverage, uncovered_phases, LIFECYCLE
+from tests.dair_helpers import dair_cycle
 
 
 def _tc(cmd):
@@ -22,8 +23,10 @@ class TestVocabulary:
 
 
 class TestCoverageModel:
-    def test_all_five_phases_present(self):
-        assert set(LIFECYCLE) == {"persistence", "privilege_escalation",
+    def test_all_lifecycle_phases_present(self):
+        # initial access (the DAIR root-cause question) plus the five that follow
+        assert list(LIFECYCLE)[0] == "initial_access"
+        assert set(LIFECYCLE) == {"initial_access", "persistence", "privilege_escalation",
                                   "lateral_movement", "execution", "exfil"}
 
     def test_established_by_finding(self):
@@ -65,8 +68,7 @@ class TestCoverageModel:
 class TestPreReportAdvisory:
     def _log(self, tmp_path, extra_entries=()):
         l = ExecutionLog(); l.configure("LC", str(tmp_path / "t.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l)
         l.record_reason_call("reason_plan", True, "p", {})
         l.record_reason_call("reason_synthesize", True, "ok", {})
         for e in extra_entries:
@@ -104,8 +106,7 @@ class TestReportTable:
         from tools.reasoning import reason_pre_report_check
         from tools.misc import write_final_report
         l = ExecutionLog(); l.configure("LCR", str(tmp_path / "t.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l)
         l.record_reason_call("reason_plan", True, "p", {})
         l.record_reason_call("reason_hypothesize", True, "h", {})
         l.record_reason_call("reason_evaluate_finding", True, "SUPPORTED", {})
@@ -115,7 +116,7 @@ class TestReportTable:
                          claim=normalize_claim(claim_kind="positive", category="other",
                                                act="presence", entities=["STUN.exe"],
                                                answers_case_question=True))
-        l.record_dair_call("Analyze", "", True, "Report", "", "push", "",
+        l.record_dair_call("Analyze", "", True, "Debrief", "", "push", "",
                            case_question="what ran on the host?")
         with patch("core.execution_log.log", l):
             r = reason_pre_report_check()

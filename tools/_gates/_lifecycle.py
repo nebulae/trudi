@@ -1,6 +1,8 @@
 """Attack-lifecycle coverage model — the DFIR goals that drive what a
 forensic investigation must try to uncover, as DATA (same spirit as
-_manifests.py). The five phases of the cyber attack lifecycle each have:
+_manifests.py). The phases of the cyber attack lifecycle — initial access (the
+DAIR root-cause question, "how did they get in?") and the five that follow —
+each have:
 
   establishes  — the typed finding claim that ESTABLISHES the phase (a positive
                  finding whose category ∈ categories OR act ∈ acts).
@@ -26,8 +28,25 @@ def _rx(p: str) -> "re.Pattern":
     return re.compile(p, re.IGNORECASE)
 
 
-# phase_id -> spec. Order is the lifecycle order (persistence … exfil).
+# phase_id -> spec. Order is the lifecycle order (initial access … exfil).
 LIFECYCLE: dict = {
+    "initial_access": {
+        "label": "Initial Access (root cause)",
+        "establishes": {"categories": {"initial_access", "device_initial_access"},
+                        "acts": {"initial_access"}},
+        "sources": [
+            ("mail_delivery", _rx(r"readpst|pff_export|read_mail|\.pst\b|\.ost\b|\.eml\b|mbox"),
+             "mail stores — phishing lure / malicious attachment delivery"),
+            ("web_download", _rx(r"hindsight|webcache|places\.sqlite|zone\.identifier|downloads"),
+             "browser history / downloads / Zone.Identifier — drive-by or user download"),
+            ("remote_logon_source", _rx(r"\b4624\b|\b4625\b|logon\s*type\s*(?:3|10)|localsessionmanager|remoteconnectionmanager|wtmp|sshd"),
+             "inbound logons by type + source address (4624/4625, TerminalServices, sshd)"),
+            ("device_ingress", _rx(r"device_install_inventory|setupapi"),
+             "setupapi.dev.log device-install inventory — BadUSB / removable-media ingress"),
+            ("exposed_service", _rx(r"access\.log|iis|httpd|nginx|u_ex\d|webshell|w3svc"),
+             "public-facing service logs — exploitation of an exposed application"),
+        ],
+    },
     "persistence": {
         "label": "Persistence",
         "establishes": {"categories": {"persistence"}, "acts": {"persistence_install"}},
@@ -186,6 +205,8 @@ def uncovered_phases(entries) -> list:
 # memory/pcap tools). dair_assess backfills an empty work order from these for
 # the phases still not examined, so the director always has a concrete agenda.
 COLLECT_TOOLS: dict = {
+    "initial_access": ["ez.evtxecmd", "misc.device_install_inventory",
+                       "misc.hindsight_chrome"],
     "persistence": ["ez.recmd_hive", "misc.parse_scheduled_tasks", "ez.evtxecmd",
                     "misc.regripper_hive"],
     "privilege_escalation": ["ez.evtxecmd", "misc.evtx_filter"],

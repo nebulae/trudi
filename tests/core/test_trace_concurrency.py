@@ -60,7 +60,7 @@ def test_concurrent_findings_with_dair(tmp_path):
     log.configure("MIXED", p)
     # Prime a dair_call so dair_required gate is satisfiable if used elsewhere.
     log.record_dair_call(
-        current_phase="Triage",
+        current_phase="Verify",
         phase_rationale="test",
         transition_recommended=False,
         next_phase="",

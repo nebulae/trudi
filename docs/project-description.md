@@ -82,9 +82,10 @@ TRUDI is a three-model system sitting behind a typed MCP boundary.
   OpenAI-compatible endpoint, or a local Foundation-Sec-8B-Reasoning model) plays two roles.
   Upstream, it builds the investigation plan and binds which tools run next. Downstream, it
   challenges every conclusion before it reaches the report.
-- **A DAIR phase director** keeps the investigation in a recursive state machine (Triage,
-  Collect, Analyze, Scan, Report), prescribes the next tool batch, and pushes a new Triage
-  loop whenever lateral movement points at a new host.
+- **A DAIR phase director** runs the investigation through the Dynamic Approach to Incident
+  Response stages, run as a read-only examination (Verify & Triage, then the Scope → Collect → Analyze → Recommend loop,
+  then Debrief), prescribes the next tool batch, and starts another pass of the loop whenever
+  a new indicator or host surfaces.
 
 ### How a conclusion gets earned
 
@@ -117,7 +118,7 @@ worth ruling out. Each probe is logged with the reason the agent looked
 (`misc.record_curiosity_probe`), and crucially a probe is *not* a finding: it carries no
 evidentiary weight until whatever it turns up is fed back through the same hypothesis-and-gate path
 as everything else. It widens coverage without loosening a single gate, and the budget is zero in
-the Report phase, so the agent can't go wandering when it should be writing up.
+the Debrief phase, so the agent can't go wandering when it should be writing up.
 
 Before any strong claim is written, a finding has to survive a per-finding review chain:
 `reason.evaluate_finding` (does the evidence actually support this, or is it CHALLENGED?),

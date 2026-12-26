@@ -516,7 +516,7 @@ def _split_thinking(content: str, tags: tuple[str, ...] | None = None) -> tuple[
 
 
 def _salvage_thinking_answer(reasoning: str) -> str:
-    """Recover a COMPLETED answer that was misclassified as chain-of-thought.
+    """Recommend a COMPLETED answer that was misclassified as chain-of-thought.
 
     Observed live (Titus under the base-Qwen chat template): the model finishes
     normally (finish_reason=stop) with a full, conclusive analysis — but the
@@ -2041,7 +2041,7 @@ _SYNTHESIZE_SYS = (
     "check the discriminator, not the address.\n"
     "5. OVERCLAIMED MECHANISMS — technical explanations that aren't supported "
     "by cited evidence (e.g. YARA hit stated as 'confirmed execution')\n\n"
-    "Collection completeness is NOT yours to police: DAIR's Scan phase and the "
+    "Collection completeness is NOT yours to police: DAIR's Scope activity and the "
     "IOC coverage table own it, and pre_report_check enforces the structural "
     "requirements. Do not raise 'should also have examined X' as a blocker — at "
     "most note it as an ADVISORY. Judge whether the recorded findings hold "
@@ -2076,7 +2076,7 @@ def reason_plan(case_description: str, evidence_available: str,
         values for the pre-enumeration tool calls that produced the evidence
         you're passing in. The `lineage_required` gate enforces this.
     case_question: the ONE-sentence case question, declared here (typed) —
-        reason.pre_report_check refuses Report until a CONFIRMED/LIKELY finding
+        reason.pre_report_check refuses Debrief until a CONFIRMED/LIKELY finding
         declares answers_case_question=True. Prose "CASE_QUESTION:" markers are
         not read.
     """
@@ -2292,7 +2292,7 @@ def reason_hypothesize(observation: str, evidence: str = "", context: str = "",
     category has NOT been examined that could carry decisive identity /
     attribution / second-principal / alternate-exfil evidence for the unresolved
     question. Returns probe candidates in priority_tools. Fire this before any
-    phase-out / Triage max-pass-cap transition, and whenever coverage feels thin.
+    phase-out / Verify max-pass-cap transition, and whenever coverage feels thin.
       observation: the UNRESOLVED part of the case question (one sentence)
       evidence:    the artifact categories ALREADY examined (so it proposes gaps)
 
@@ -2306,7 +2306,7 @@ def reason_hypothesize(observation: str, evidence: str = "", context: str = "",
     contested_principals: the accounts/identities this hypothesis contests —
         each must be driven to a verdict (a session-bound finding, a finding
         with resolves='refuted', or a typed principal/hypothesis disposition)
-        before Report.
+        before Debrief.
 
     The returned hypothesis_id should be passed as `seeded_by` to any
     misc.record_curiosity_probe spawned from an absence-mode gap.
@@ -3104,23 +3104,24 @@ def reason_audit_findings(narration_window: int = 60,
 
 
 def report_phase_refusal(log, tool: str) -> dict | None:
-    """Refusal unless the SERVER-recorded phase is Report. The phase is owned by
+    """Refusal unless the SERVER-recorded phase is Debrief. The phase is owned by
     the trace (dair transitions + recorded phase_transitions), not by what the
     agent passes or what the last model answer echoed — a report written while
-    the trace sits in Analyze/Collect skipped the work that phase still owes."""
+    the trace sits inside the response actions loop skipped the work that
+    waypoint still owes."""
+    from core.dair_phases import DEBRIEF, canonical
     if not any(e.get("type") == "dair_call" for e in log._entries):
         return {"success": False, "gate": "report_phase_required",
                 "error": (f"{tool} refused: No dair_assess call found in the execution "
                           f"trace. Call dair_assess to establish phase state first.")}
-    phase = log._current_phase or ""
-    if phase == "Report":
+    phase = canonical(log._current_phase or "")
+    if phase == DEBRIEF:
         return None
     return {"success": False, "gate": "report_phase_required", "current_phase": phase,
-            "error": (f"{tool} refused: it is only callable in Report phase. Current "
+            "error": (f"{tool} refused: it is only callable in the Debrief phase. Current "
                       f"(server-recorded) DAIR phase: {phase or 'unknown'}. Finish that "
-                      f"phase's work order, then call dair_assess "
-                      f"(stack_action='pop' when the follow-up is done) until it moves the "
-                      f"investigation into Report.")}
+                      "phase's work order, then call dair_assess again with the results. "
+                      "Follow its guidance until the investigation reaches Debrief.")}
 
 
 @mcp.tool()
@@ -3137,8 +3138,8 @@ def reason_synthesize(findings: str, investigation_summary: str = "",
     input_call_ids: REQUIRED — typically the call_ids of every CONFIRMED/LIKELY
         finding entry in the trace (the synthesis aggregates them all).
 
-    Only callable in the Report phase. Requires that the most recent dair_assess
-    call returned current_phase="Report"; otherwise refused.
+    Only callable in the Debrief phase (the server-recorded DAIR phase);
+    otherwise refused.
     """
     from core.execution_log import log
     refusal = report_phase_refusal(log, "reason.synthesize")
@@ -3235,7 +3236,7 @@ def reason_synthesize(findings: str, investigation_summary: str = "",
     # Preview the cheap, deterministic structural blockers here so the agent
     # sees them a round EARLIER — a narrative synthesize can return "zero
     # blockers" while pre_report_check then finds structural gaps, wasting a
-    # Report round-trip. Advisory only: pre_report_check remains the authority.
+    # Debrief round-trip. Advisory only: pre_report_check remains the authority.
     try:
         _entries = getattr(log, "_entries", None) or []
         from tools._gates.work_order import unrun_priority_tools, unretried_blocks
@@ -3246,7 +3247,7 @@ def reason_synthesize(findings: str, investigation_summary: str = "",
         _adv += unretried_blocks(_entries)
         _miss = missing_report_phases(_entries)
         if _miss:
-            _adv.append(f"DAIR phase coverage incomplete before Report: {', '.join(_miss)} "
+            _adv.append(f"DAIR phase coverage incomplete before Debrief: {', '.join(_miss)} "
                         f"not yet entered.")
         if flagged_payload_tasks(_entries):
             _adv.append("A flagged injector-payload scheduled task is present — ensure a "
@@ -3428,18 +3429,25 @@ def reason_pre_report_check() -> dict:
             return result
         conclusion = (f"READY_TO_REPORT: {str(ready).lower()}\n"
                       f"BLOCKING_ISSUES: {'; '.join(result['blocking_issues']) or 'none'}")
-        if not ready and log._current_phase == "Report":
-            result["phase_returned_to"] = "Collect"
+        # A not-ready check does NOT move the phase. Many blockers are settled
+        # in Debrief (a typed disposition, a correction, a re-synthesis); the
+        # phase moves to Collect only when evidence work actually starts — the
+        # middleware does that on the first forensic tool call or new finding.
+        # (2026-11-10 VANKO: five not-ready checks each flipped Debrief→Collect,
+        # one of them for a single disposition.)
+        if not ready:
+            result["phase"] = log._current_phase
+            result["next"] = (
+                "Stay in Debrief for blockers a typed disposition, a finding correction "
+                "(supersedes=) or a re-synthesis settles. A blocker that needs evidence: "
+                "just run the tool or record the new finding — the server moves the phase "
+                "to Collect when that work starts. Then call dair_assess again with the "
+                "results and follow its guidance back to Debrief.")
         log.record_reason_call(
             tool="reason_pre_report_check", success=True, conclusion=conclusion,
             directives={}, blockers=result["blocking_issues"],
             input_call_ids=[e['call_id'] for e in active_findings(log._entries)],
             extra=result)
-        if not ready and log._current_phase == "Report":
-            # Evidence gaps go back to Collect, above Report: a DAIR pop resumes
-            # Report once the work is done. Recorded, so a restart replays it.
-            log.record_phase_transition("Collect", "pre_report_not_ready",
-                                        trigger="reason_pre_report_check")
         return result
 
 

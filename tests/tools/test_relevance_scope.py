@@ -13,14 +13,14 @@ import pytest
 
 from core.execution_log import ExecutionLog
 from tools._gates._claims import normalize_claim
+from tests.dair_helpers import dair_cycle
 
 
 @pytest.fixture
 def base_log(tmp_path):
     l = ExecutionLog()
     l.configure("REL-SCOPE", str(tmp_path / "trace.json"), save_session=False)
-    for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-        l.record_dair_call(cur, "", True, nxt, "", "push", "")
+    dair_cycle(l)
     l.record_dair_call("Analyze", "", False, "", "", "stay", "")
     l.record_reason_call("reason_plan", True, "plan", {})
     l.record_reason_call("reason_synthesize", True, "ok", {})
@@ -44,9 +44,9 @@ def _roster(log, terms):
 
 def _pre(log):
     from tools.reasoning import reason_pre_report_check
-    if log._current_phase != "Report":
+    if log._current_phase != "Debrief":
         # a not-ready check returned the trace to Collect; DAIR brings it back
-        log.record_phase_transition("Report", "follow_up_done", trigger="test")
+        log.record_phase_transition("Debrief", "follow_up_done", trigger="test")
     with patch("core.execution_log.log", log):
         return reason_pre_report_check()
 
@@ -100,7 +100,7 @@ class TestContestedPrincipalRelevance:
         base_log.record_dair_call(
             current_phase="Analyze", phase_rationale="", transition_recommended=False,
             next_phase="", transition_rationale="", stack_action="stay", investigation_focus="",
-            candidate_pivots=[{"kind": "principal", "value": "svc_backup", "phase": "Triage", "cue": "forced"}])
+            candidate_pivots=[{"kind": "principal", "value": "svc_backup", "phase": "Verify", "cue": "forced"}])
         _hyp_reviewer_listed(base_log, "H0004", ["svc_backup"])
         r = _pre(base_log)
         assert any("svcbackup" in i and "never driven to a verdict" in i for i in r["blocking_issues"])

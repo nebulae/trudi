@@ -682,17 +682,17 @@ class TestProtocolViolationFlag:
         assert "protocol_violation" not in l._entries[1]
 
     def test_forensic_tool_in_report_phase_flagged(self, tmp_path):
-        # A forensic tool_call once DAIR moved to Report IS a protocol violation.
+        # A forensic tool_call once DAIR moved to Debrief IS a protocol violation.
         l = ExecutionLog()
         l.configure("PV-002b", str(tmp_path / "trace.json"))
-        l.record_dair_call("Analyze", "", True, "Report", "", "push", "")
+        l.record_dair_call("Analyze", "", True, "Debrief", "", "push", "")
         l.record_tool_call("vol.netscan", True, False, 0, 0)
-        assert l._entries[-1].get("protocol_violation") == "forensic_tool_in_report_phase"
+        assert l._entries[-1].get("protocol_violation") == "forensic_tool_in_debrief_phase"
 
     def test_tool_call_in_active_phase_unflagged(self, tmp_path):
         l = ExecutionLog()
         l.configure("PV-003", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         tc = [e for e in l._entries if e["type"] == "tool_call"][0]
         assert "protocol_violation" not in tc
@@ -702,7 +702,7 @@ class TestProtocolViolationFlag:
         # is the authority.
         l = ExecutionLog()
         l.configure("PV-004", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         for _ in range(30):
             l.record_reason_call("reason_hypothesize", True, "ok", {})
             l.record_tool_call("vol.psscan", True, False, 0, 0)
@@ -711,16 +711,16 @@ class TestProtocolViolationFlag:
     def test_markdown_renders_violation_marker(self, tmp_path):
         l = ExecutionLog()
         l.configure("PV-005", str(tmp_path / "trace.json"))
-        l.record_dair_call("Analyze", "", True, "Report", "", "push", "")
+        l.record_dair_call("Analyze", "", True, "Debrief", "", "push", "")
         l.record_tool_call("vol.netscan", True, False, 0, 0)
         md = l.to_markdown()
         assert "PROTOCOL_VIOLATION" in md
-        assert "report_phase" in md
+        assert "debrief_phase" in md
 
     def test_markdown_no_violation_when_dair_recent(self, tmp_path):
         l = ExecutionLog()
         l.configure("PV-006", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         md = l.to_markdown()
         assert "PROTOCOL_VIOLATION" not in md
@@ -822,37 +822,37 @@ class TestMarkdownNavigability:
     def test_toc_lists_phases_encountered(self, tmp_path):
         l = ExecutionLog()
         l.configure("NAV-001", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_dair_call("Collect", "", False, "", "", "stay", "")
         l.record_tool_call("ez.mftecmd", True, False, 0, 0)
         md = l.to_markdown()
         assert "## Contents" in md
-        assert "[Triage]" in md
+        assert "[Verify]" in md
         assert "[Collect]" in md
 
     def test_phase_anchor_emitted_at_first_dair_of_phase(self, tmp_path):
         l = ExecutionLog()
         l.configure("NAV-002", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         md = l.to_markdown()
-        assert "<a id=\"phase-triage-1\"></a>" in md
-        assert "## Phase: Triage" in md
+        assert "<a id=\"phase-verify-1\"></a>" in md
+        assert "## Phase: Verify" in md
 
     def test_phase_repeat_gets_distinct_anchor(self, tmp_path):
         l = ExecutionLog()
         l.configure("NAV-003", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_dair_call("Collect", "", False, "", "", "stay", "")
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")  # pivot loop
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")  # pivot loop
         md = l.to_markdown()
-        assert "phase-triage-1" in md
-        assert "phase-triage-2" in md
+        assert "phase-verify-1" in md
+        assert "phase-verify-2" in md
 
     def test_evidence_chain_for_finding_with_tool_call_link(self, tmp_path):
         l = ExecutionLog()
         l.configure("NAV-004", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call(
             "vol.psscan", True, False, 0, 0,
             stdout_excerpt="PID=5024 PPID=2748 Process=cmd.exe",
@@ -899,7 +899,7 @@ class TestAutoRecoverFromCwd:
         monkeypatch.chdir(case)
         monkeypatch.setattr(elog, "_SESSION_FILE", str(tmp_path / "no-session.json"))
         l = elog.ExecutionLog()
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         assert l._path == str(trace_path)
         assert l._case_id == "FOO-CASE"
 
@@ -912,7 +912,7 @@ class TestAutoRecoverFromCwd:
         monkeypatch.setattr(elog, "_SESSION_FILE", str(tmp_path / "no-session.json"))
         l = elog.ExecutionLog()
         with pytest.raises(RuntimeError, match="trace log not configured"):
-            l.record_dair_call("Triage", "", False, "", "", "stay", "")
+            l.record_dair_call("Verify", "", False, "", "", "stay", "")
         assert l._path is None
 
     def test_session_recovery_takes_precedence_over_cwd(self, tmp_path, monkeypatch):
@@ -924,7 +924,7 @@ class TestAutoRecoverFromCwd:
         sess.write_text(f'{{"case_id":"OTHER-CASE","path":"{other_trace}"}}')
         monkeypatch.setattr(elog, "_SESSION_FILE", str(sess))
         l = elog.ExecutionLog()
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         # Session wins
         assert l._case_id == "OTHER-CASE"
 
@@ -937,7 +937,7 @@ class TestAutoRecoverFromCwd:
         monkeypatch.setattr(elog, "_SESSION_FILE", str(tmp_path / "no-session.json"))
         l = elog.ExecutionLog()
         with pytest.raises(RuntimeError, match="trace log not configured"):
-            l.record_dair_call("Triage", "", False, "", "", "stay", "")
+            l.record_dair_call("Verify", "", False, "", "", "stay", "")
         assert l._path is None
 
     def test_cwd_recovery_picks_first_alphabetical_when_multiple(self, tmp_path, monkeypatch):
@@ -954,7 +954,7 @@ class TestAutoRecoverFromCwd:
         monkeypatch.chdir(case)
         monkeypatch.setattr(elog, "_SESSION_FILE", str(tmp_path / "no-session.json"))
         l = elog.ExecutionLog()
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         assert l._case_id == "AAA"
 
 
@@ -985,7 +985,7 @@ class TestReasonAndDairInputsField:
         l = ExecutionLog()
         l.configure("IN-L-003", str(tmp_path / "trace.json"))
         l.record_dair_call(
-            "Triage", "", False, "", "", "stay", "",
+            "Verify", "", False, "", "", "stay", "",
             inputs={"tool_results_summary": "stun",
                     "phase_stack": [],
                     "case_context": "ctx"},
@@ -998,7 +998,7 @@ class TestReasonAndDairInputsField:
     def test_dair_call_without_inputs_omits_field(self, tmp_path):
         l = ExecutionLog()
         l.configure("IN-L-004", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         assert "inputs" not in l._entries[-1]
 
 
@@ -1008,27 +1008,27 @@ class TestDairPhaseStamping:
     def test_first_dair_call_adopts_phase(self, tmp_path):
         l = ExecutionLog()
         l.configure("PHASE-001", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
-        assert l._current_phase == "Triage"
-        assert l._entries[-1].get("dair_phase") == "Triage"
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
+        assert l._current_phase == "Verify"
+        assert l._entries[-1].get("dair_phase") == "Verify"
 
     def test_subsequent_records_inherit_phase(self, tmp_path):
         l = ExecutionLog()
         l.configure("PHASE-002", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_reason_call("reason_plan", True, "ok", {})
         l.record_agent_message("interpreting")
         for e in l._entries[1:]:
-            assert e.get("dair_phase") == "Triage"
+            assert e.get("dair_phase") == "Verify"
             assert e.get("dair_depth") == 1
 
     def test_push_advances_phase(self, tmp_path):
         l = ExecutionLog()
         l.configure("PHASE-003", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         # Now declare a transition
-        l.record_dair_call("Triage", "", True, "Collect", "verified",
+        l.record_dair_call("Verify", "", True, "Collect", "verified",
                            "push", "begin collection")
         # The dair_call entry that DECLARED the transition is itself in Collect
         assert l._entries[-1].get("dair_phase") == "Collect"
@@ -1041,8 +1041,8 @@ class TestDairPhaseStamping:
     def test_pop_restores_parent_phase(self, tmp_path):
         l = ExecutionLog()
         l.configure("PHASE-004", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         l.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
         assert l._current_phase == "Analyze"
         l.record_dair_call("Analyze", "", True, "Collect", "", "pop", "")
@@ -1050,23 +1050,45 @@ class TestDairPhaseStamping:
         l.record_tool_call("vol.netscan", True, False, 0, 0)
         assert l._entries[-1].get("dair_phase") == "Collect"
 
-    def test_verification_satisfied_auto_advances(self, tmp_path):
+    def test_verification_satisfied_does_not_leave_the_verify_gate(self, tmp_path):
         l = ExecutionLog()
         l.configure("PHASE-005", str(tmp_path / "trace.json"))
-        # verification_satisfied=True while still in Triage with stay action
+        # The Verify gate is left by a recorded verdict (dair_verify) or an
+        # explicit push — never by a flag on a `stay`.
+        l.record_dair_call("Verify", "", False, "", "", "stay", "",
+                           verification_satisfied=True)
+        assert l._current_phase == "Verify"
+        l.record_tool_call("vol.psscan", True, False, 0, 0)
+        assert l._entries[-1].get("dair_phase") == "Verify"
+
+    def test_legacy_triage_satisfied_replays_as_contain(self, tmp_path):
+        # A trace written before the waypoint vocabulary: Triage-satisfied on a
+        # `stay` advanced to Collect, which now reads as Collect.
+        l = ExecutionLog()
+        l.configure("PHASE-005b", str(tmp_path / "trace.json"))
         l.record_dair_call("Triage", "", False, "", "", "stay", "",
                            verification_satisfied=True)
         assert l._current_phase == "Collect"
-        l.record_tool_call("vol.psscan", True, False, 0, 0)
-        assert l._entries[-1].get("dair_phase") == "Collect"
+
+    def test_legacy_phase_names_replay_as_waypoints(self, tmp_path):
+        l = ExecutionLog()
+        l.configure("PHASE-005c", str(tmp_path / "trace.json"))
+        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        assert l._current_phase == "Collect"
+        l.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
+        assert l._current_phase == "Analyze"
+        l.record_dair_call("Analyze", "", True, "Scan", "", "push", "")
+        assert l._current_phase == "Scope"
+        l.record_dair_call("Scan", "", True, "Report", "", "push", "")
+        assert l._current_phase == "Debrief"
 
     def test_rehydrate_replays_history(self, tmp_path):
         trace_path = str(tmp_path / "rehydrate.json")
         # Set up a trace with two transitions, then close the log.
         l1 = ExecutionLog()
         l1.configure("PHASE-006", trace_path)
-        l1.record_dair_call("Triage", "", False, "", "", "stay", "")
-        l1.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l1.record_dair_call("Verify", "", False, "", "", "stay", "")
+        l1.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         l1.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
         assert l1._current_phase == "Analyze"
 
@@ -1088,7 +1110,7 @@ class TestDairPhaseStamping:
         l = ExecutionLog()
         l.configure("PHASE-007", str(tmp_path / "trace.json"))
         l.record_tool_call("hash.verify", True, False, 0, 0)
-        assert l._entries[-1]["dair_phase"] == "Triage"
+        assert l._entries[-1]["dair_phase"] == "Verify"
         # depth = len(phase_stack); root Triage push yields depth 1 per the
         # existing convention in _apply_dair_transition.
         assert l._entries[-1]["dair_depth"] == 1
@@ -1099,33 +1121,33 @@ class TestDairPhaseStamping:
         l = ExecutionLog()
         l.configure("PHASE-008", str(tmp_path / "trace.json"))
         # Build the stack: Triage → Collect → Analyze → Scan → Report → Collect → Analyze
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         l.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
-        l.record_dair_call("Analyze", "", True, "Scan", "", "push", "")
-        l.record_dair_call("Scan", "", True, "Report", "", "push", "")
-        l.record_dair_call("Report", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Analyze", "", True, "Scope", "", "push", "")
+        l.record_dair_call("Scope", "", True, "Debrief", "", "push", "")
+        l.record_dair_call("Debrief", "", True, "Collect", "", "push", "")
         l.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
         assert l._current_phase == "Analyze"
         # Now pop → Report (skipping over the intervening Collect)
-        l.record_dair_call("Analyze", "", True, "Report", "", "pop", "")
-        assert l._current_phase == "Report"
-        assert l._entries[-1].get("dair_phase") == "Report"
+        l.record_dair_call("Analyze", "", True, "Debrief", "", "pop", "")
+        assert l._current_phase == "Debrief"
+        assert l._entries[-1].get("dair_phase") == "Debrief"
 
     def test_stay_does_not_adopt_a_declared_phase_once_dair_has_run(self, tmp_path):
         """The server owns phase state: after the first dair_call, a declared
         current_phase on stay never moves it (2026-09-23 run: an agent passing
-        "[]" made the model answer "Triage" and the phase went backwards).
+        "[]" made the model answer "Verify" and the phase went backwards).
         Before DAIR has run, the declared phase is adopted."""
         l = ExecutionLog()
         l.configure("PHASE-009", str(tmp_path / "trace.json"))
-        l.record_dair_call("Scan", "", False, "", "", "stay", "")
-        assert l._current_phase == "Scan"                 # first call: adopted
-        l.record_dair_call("Scan", "", True, "Report", "", "push", "")
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
-        assert l._current_phase == "Report"               # later echo: ignored
+        l.record_dair_call("Scope", "", False, "", "", "stay", "")
+        assert l._current_phase == "Scope"                 # first call: adopted
+        l.record_dair_call("Scope", "", True, "Debrief", "", "push", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
+        assert l._current_phase == "Debrief"               # later echo: ignored
         l.record_tool_call("reason.synthesize", True, False, 0, 0)
-        assert l._entries[-1].get("dair_phase") == "Report"
+        assert l._entries[-1].get("dair_phase") == "Debrief"
 
 
 class TestFlushPreservesHookEntries:
@@ -1151,7 +1173,7 @@ class TestFlushPreservesHookEntries:
         trace_path = tmp_path / "trace.json"
         l = ExecutionLog()
         l.configure("FLUSH-MERGE", str(trace_path))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         # Snapshot the MCP entries; pretend the hook then wrote one too
         # (id picked from the shared counter — here we just claim id 999 as
@@ -1190,7 +1212,7 @@ class TestFlushPreservesHookEntries:
         trace_path = tmp_path / "trace.json"
         l = ExecutionLog()
         l.configure("FLUSH-CLEAN", str(trace_path))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         data = json.loads(trace_path.read_text())
         assert data["entry_count"] == 2
@@ -1205,7 +1227,7 @@ class TestSharedCallIdCounter:
         l = ExecutionLog()
         l.configure("COUNTER-RESET", str(tmp_path / "trace.json"))
         # After fresh configure, counter file should advance from 1.
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         cids = [e["call_id"] for e in l._entries]
         assert cids == [1, 2], f"expected dense ids starting at 1, got {cids}"
@@ -1220,7 +1242,7 @@ class TestSharedCallIdCounter:
         trace_path = tmp_path / "trace.json"
         l1 = ExecutionLog()
         l1.configure("COUNTER-RESUME", str(trace_path))
-        l1.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l1.record_dair_call("Verify", "", False, "", "", "stay", "")
         l1.record_tool_call("vol.psscan", True, False, 0, 0)
         l1.record_tool_call("vol.netscan", True, False, 0, 0)
         # Simulate process restart: new ExecutionLog, same path

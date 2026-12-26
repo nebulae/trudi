@@ -134,6 +134,7 @@ def evtx_filter(evtx_file: str, event_ids: str,
     except OSError as e:
         _log_tool({"success": False, "stdout": "", "stderr": str(e),
                    "exit_code": -1, "truncated": False, "cmd": " ".join(cmd),
+                   "_argv": list(cmd), "_argv_filtered": True,
                    "retries": 0, "elapsed_seconds": 0.0})
         return {"success": False, "error": f"failed to spawn evtx_dump: {e}"}
 
@@ -232,6 +233,7 @@ def evtx_filter(evtx_file: str, event_ids: str,
         "exit_code": proc.returncode if proc.returncode is not None else -1,
         "truncated": cap_hit or timed_out,
         "cmd": " ".join(cmd),
+        "_argv": list(cmd), "_argv_filtered": True,
         "retries": 0,
         "elapsed_seconds": elapsed,
     }
@@ -1536,7 +1538,7 @@ def record_ioc(
     """
     Record a typed indicator of compromise as soon as it surfaces, mapped to
     MITRE ATT&CK. IOCs are filterable (misc.list_iocs), listed in the report,
-    and drive Scan: each technique's ATT&CK detection strategy names the data
+    and drive Scope: each technique's ATT&CK detection strategy names the data
     sources that would confirm or scope it, and unexamined ones come back as
     coverage leads (warnings, never blockers). Re-record the same value to
     update its status or add techniques.
@@ -1598,7 +1600,7 @@ def list_iocs(ioc_type: str = "", technique: str = "", tactic: str = "", status:
     List recorded IOCs, filtered by ioc_type, ATT&CK technique (a parent id
     matches its sub-techniques), tactic name, or status. With include_coverage,
     each technique's ATT&CK detection components are shown as covered (with the
-    examining call ids), dispositioned, open (a Scan lead), or unmapped, plus
+    examining call ids), dispositioned, open (a Scope lead), or unmapped, plus
     advisory related techniques.
     """
     from core.execution_log import log
@@ -1626,6 +1628,76 @@ def list_iocs(ioc_type: str = "", technique: str = "", tactic: str = "", status:
 
 
 @mcp.tool()
+def record_recommendation(
+    action_kind: str,
+    target: str,
+    action: str,
+    finding_call_ids: list[int],
+    rationale: str = "",
+    ioc_keys: list[str] | None = None,
+    withdraw: bool = False,
+    input_call_ids: list[int] | None = None,
+) -> dict:
+    """
+    Record a TYPED response recommendation — the acting half of the DAIR
+    Contain / Eradicate / Recover activities, for the people who will act.
+    TRUDI NEVER performs it: evidence is read-only, and the entry is stamped
+    performed=false. Recommendations are rendered in the report under
+    "Response recommendations (not performed)".
+
+    action_kind: contain   — stop the attacker's activity (isolate a host,
+                             disable an account, block an address)
+                 eradicate — remove the attacker's presence (delete a planted
+                             task/service/account, rotate credentials, close the
+                             entry point)
+                 recover   — restore and harden (pre-restoration checks,
+                             monitoring / detections for the recorded
+                             indicators, the root-cause fix)
+    target:      the scoped item the action applies to — a host, account, task,
+                 service, file, device, address (any spelling; normalised).
+    action:      the concrete action, one sentence.
+    finding_call_ids: REQUIRED — the CONFIRMED / LIKELY finding(s) that ground
+                 it. A recommendation resting on no such finding is refused
+                 (gate `recommendation_grounding`): establish the finding first.
+    ioc_keys:    keys of the recorded IOCs it addresses (from misc.list_iocs /
+                 record_ioc's `key`), so plan coverage can match them exactly.
+    withdraw:    True removes the recommendation in force for (action_kind, target).
+
+    Re-recording the same (action_kind, target) replaces the earlier one.
+    """
+    from core.execution_log import log
+    from tools._gates import _response_plan as RP
+    from tools._gates._entities import norm_entity
+    ak = (action_kind or "").strip().lower()
+    if ak not in RP.ACTION_KINDS:
+        return {"success": False, "gate": "typed_recommendation",
+                "error": f"action_kind={action_kind!r} is not valid — one of: "
+                         f"{', '.join(RP.ACTION_KINDS)}",
+                "action_kinds": list(RP.ACTION_KINDS)}
+    if not str(target or "").strip():
+        return {"success": False, "gate": "typed_recommendation", "missing": ["target"],
+                "error": "target is required — the scoped item the action applies to"}
+    if not withdraw and not str(action or "").strip():
+        return {"success": False, "gate": "typed_recommendation", "missing": ["action"],
+                "error": "action is required — the concrete action, one sentence"}
+    entries = getattr(log, "_entries", None) or []
+    grounded, rejected = RP.grounding_findings(entries, finding_call_ids)
+    if not withdraw and (not grounded or rejected):
+        return {"success": False, "gate": "recommendation_grounding",
+                "missing": ["finding_call_ids"], "rejected": rejected,
+                "error": ("A recommendation must be grounded in a recorded finding: pass "
+                          "finding_call_ids of ACTIVE CONFIRMED or LIKELY findings"
+                          + (f" (not such findings: {rejected})" if rejected else "")
+                          + ". Establish the finding first; a SUSPECTED lead supports "
+                            "more investigation, not a response action.")}
+    cid = log.record_recommendation(ak, target.strip(), norm_entity(target), action or "",
+                                    grounded, rationale=rationale, ioc_keys=ioc_keys,
+                                    withdrawn=bool(withdraw), input_call_ids=input_call_ids)
+    return {"success": True, "_trudi_call_id": cid, "performed": False,
+            "plan": RP.plan_status(getattr(log, "_entries", None) or [])}
+
+
+@mcp.tool()
 def record_disposition(
     target_kind: str,
     target_id: str,
@@ -1643,12 +1715,14 @@ def record_disposition(
     "controller unknown" in a finding/narration is NOT read.
 
     target_kind: source | tool | challenge | principal | correspondent | device |
-                 hypothesis | host | destruction_scope
+                 hypothesis | host | destruction_scope | coverage | root_cause
     target_id:   source → manifest source id (from the refusal); tool → the MCP
                  tool name (e.g. "ez.pecmd"); challenge → "<dair_call_id>:<challenge
                  claim>"; principal / correspondent / host / device → the identity
                  (any spelling; normalized server-side); hypothesis → H-id;
-                 destruction_scope → the finding call_id.
+                 destruction_scope → the finding call_id; root_cause →
+                 "initial_access" (the DAIR "how did they get in?" question:
+                 inapplicable | evidence_unavailable | undetermined | out_of_scope).
     reason:      absent_from_evidence | inapplicable | out_of_scope | noise |
                  excluded | not_a_principal | controller_unknown |
                  evidence_unavailable | ruled_out | refuted | undetermined |
@@ -2234,6 +2308,8 @@ def export_execution_log(output_path: str) -> dict:
         "entry_count": result.get("entry_count", 0),
         "json_path": output_path + ".json",
         "md_path": output_path + ".md",
+        # A runnable, annotated record of every command (tools/_replay.py).
+        "replay_script": result.get("replay_script"),
     }
 
 
@@ -2308,15 +2384,24 @@ def write_final_report(output_path: str, content: str) -> dict:
 
     # Attack-lifecycle coverage table — per phase, whether the
     # investigation established it, ruled it out, examined its sources, or never
-    # looked. Rendered so every report states its own coverage of the five DFIR
+    # looked. Rendered so every report states its own coverage of the DFIR
     # goals (never a demand that an attack exist).
+    # The DAIR record, the response recommendations (never performed) and the
+    # Debrief improvement plan — from typed entries, see tools/_dair_report.py.
+    try:
+        from tools._dair_report import append_dair_sections
+        content = append_dair_sections(content, list(getattr(log, "_entries", None) or []))
+    except Exception as _dr:
+        import sys as _sys_dr
+        print(f"[TRUDI WARN] DAIR report sections failed: {_dr}", file=_sys_dr.stderr)
     if lifecycle and "attack-lifecycle coverage" not in content.lower():
-        _order = ["persistence", "privilege_escalation", "lateral_movement", "execution", "exfil"]
+        _order = ["initial_access", "persistence", "privilege_escalation", "lateral_movement",
+                  "execution", "exfil"]
         _lbl = {"established": "established", "suspected": "suspected (lead only)",
                 "ruled_out": "ruled out",
                 "examined": "examined (no verdict)", "not_examined": "NOT examined"}
         _sec = ["\n\n## Attack-lifecycle coverage",
-                "Coverage of the five DFIR goals for this investigation. A phase is covered "
+                "Coverage of the attack-lifecycle goals for this investigation. A phase is covered "
                 "by establishing it, ruling it out with a grounded negative, or examining its "
                 "artifact sources; `NOT examined` marks a blind spot.",
                 "\n| phase | status | sources examined |\n|---|---|---|"]

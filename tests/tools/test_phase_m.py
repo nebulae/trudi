@@ -2,6 +2,7 @@
 from unittest.mock import patch, MagicMock
 
 import pytest
+from tests.dair_helpers import dair_cycle
 
 
 # ── M-1: reason.synthesize accepts a POP into Report ────────────────────────
@@ -10,8 +11,7 @@ class TestSynthesizePopIntoReport:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("M1", str(tmp_path / "t.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l, to="Analyze")
         l.record_dair_call(**dair_kw)
         l.record_finding("x present", "SUSPECTED", "t")
         return l
@@ -24,18 +24,18 @@ class TestSynthesizePopIntoReport:
             return R.reason_synthesize("findings", input_call_ids=[1])
 
     def test_pop_into_report_is_callable(self, tmp_path):
-        # current='Analyze', next='Report', action='pop', rec=True — the case
-        # that used to refuse "only callable in Report phase".
+        # current='Analyze', next='Debrief', action='pop', rec=True — the case
+        # that used to refuse "only callable in the Debrief phase".
         l = self._log(tmp_path, dict(current_phase="Analyze", phase_rationale="",
-                                     transition_recommended=True, next_phase="Report",
+                                     transition_recommended=True, next_phase="Debrief",
                                      transition_rationale="", stack_action="pop",
                                      investigation_focus=""))
         r = self._synth(l)
-        assert "only callable in Report phase" not in str(r.get("error", "")), r
+        assert "only callable in the Debrief phase" not in str(r.get("error", "")), r
 
     def test_push_into_report_still_callable(self, tmp_path):
         l = self._log(tmp_path, dict(current_phase="Analyze", phase_rationale="",
-                                     transition_recommended=True, next_phase="Report",
+                                     transition_recommended=True, next_phase="Debrief",
                                      transition_rationale="", stack_action="push",
                                      investigation_focus=""))
         assert "only callable" not in str(self._synth(l).get("error", ""))
@@ -45,7 +45,7 @@ class TestSynthesizePopIntoReport:
                                      transition_recommended=True, next_phase="Collect",
                                      transition_rationale="", stack_action="pop",
                                      investigation_focus=""))
-        assert "only callable in Report phase" in str(self._synth(l).get("error", ""))
+        assert "only callable in the Debrief phase" in str(self._synth(l).get("error", ""))
 
 
 # ── M-2: evaluate tolerates the record-claim kwarg set ──────────────────────

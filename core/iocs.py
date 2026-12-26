@@ -8,7 +8,7 @@ components that would confirm or scope it; data/fk/attack_coverage.yaml maps
 those components to the TRUDI tools that examine their forensic equivalents on
 a disk image. A (technique, component) pair is COVERED once any mapped tool
 has run successfully in the trace, or when a typed `coverage` disposition
-settles it. Open items are Scan leads for DAIR and report warnings — they never
+settles it. Open items are Scope leads for DAIR and report warnings — they never
 block a phase change or the report.
 """
 from __future__ import annotations

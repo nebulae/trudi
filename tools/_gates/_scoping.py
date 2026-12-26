@@ -1,13 +1,13 @@
 """Open scoping leads.
 
-Scan = scoping: pursuing a newly-discovered IOC to depth, on the same host or
+Scope = scoping: pursuing a newly-discovered IOC to depth, on the same host or
 another. A lead is a declared candidate pivot (host, forced principal) or a
 flagged IOC (keystroke-injector device, injector-payload task) not yet driven
 to a finding or settled by a typed disposition. Symmetric: scoping a lead may
 equally exonerate — a lead is a thing to look at, never a presumed verdict.
 
-Used in two places, from the same computation: dair_assess (Analyze advances to
-Scan while leads are open, else Report) and reason.pre_report_check (warns —
+Used in two places, from the same computation: dair_assess (Analyze starts
+another pass at Scope while leads are open, else Recommend) and reason.pre_report_check (warns —
 never blocks on content — while a lead is open).
 """
 
@@ -19,7 +19,7 @@ from ._dispositions import index_from_entries, find_disposition, any_disposition
 from ._scheduled_tasks import flagged_injector_present, flagged_payload_tasks
 
 # Only a FORCED principal candidate (created / interactive_logon cue) is a
-# mandatory lead; a mere appearance is advisory and does not hold Scan open.
+# mandatory lead; a mere appearance is advisory and does not hold Scope open.
 FORCED_CUES = ("forced",)
 
 

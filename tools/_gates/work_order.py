@@ -91,7 +91,7 @@ def _item_tool(item) -> str:
     """The tool a work-order item names. DAIR may emit a structured item
     ({'tool': 'reason.hypothesize', 'args': {...}}); stringifying it gave the
     signature "{'tool':", which no run or disposition can ever match — the
-    2026-09-23 run could not reach Report after running the hypothesis."""
+    2026-09-23 run could not reach Report (now Debrief) after running the hypothesis."""
     if isinstance(item, dict):
         return str(item.get("tool") or "")
     t = str(item or "")
@@ -268,7 +268,7 @@ def unrun_priority_tools(entries) -> list:
     """Block-late: every FORENSIC tool DAIR prescribed in a priority_tools
     work order (directives.priority_tools on any dair_call) must have run
     successfully somewhere in the trace OR be typed-dispositioned. This catches
-    a DAIR steamroll — pushing through Collect/Analyze/Scan/Report while
+    a DAIR steamroll — pushing through Scope/Collect/Analyze/Debrief while
     discarding the prescribed work orders (phase-coverage counts phase *entry*,
     not phase *work*). Control-plane / reason.* / dair.* / coverage.* calls are excluded
     (they are not forensic collection). Symmetric: running OR dispositioning a
@@ -309,7 +309,7 @@ def unrun_priority_tools(entries) -> list:
         f"never run or dispositioned: {shown}{' …' if len(missing) > 12 else ''}. A phase "
         f"is entered to execute its work order, not to be passed through — run each, or "
         f"settle it with misc.record_disposition(target_kind=\"tool\", target_id=\"<tool>\", "
-        f"reason=\"inapplicable\"|\"absent_from_evidence\"|\"out_of_scope\") before Report."
+        f"reason=\"inapplicable\"|\"absent_from_evidence\"|\"out_of_scope\") before Debrief."
     ]
 
 
@@ -361,7 +361,7 @@ def unretried_blocks(entries) -> list:
                 f"record why, or misc.record_disposition(target_kind=\"tool\", "
                 f"target_id=\"{shown}\", reason=\"tool_unavailable\" (not "
                 f"installed / cannot run here)|\"inapplicable\"|\"absent_from_evidence\") "
-                f"before Report."
+                f"before Debrief."
             )
             continue
         if not retried and not waived:
@@ -370,6 +370,6 @@ def unretried_blocks(entries) -> list:
                 f"re-run or dispositioned — a blocked tool is a deferred work-order "
                 f"item, not a dead end. Call dair_assess and re-run it, or record "
                 f'misc.record_disposition(target_kind="tool", target_id="{_display(tool)}", '
-                f'reason="inapplicable"|"absent_from_evidence") before Report.'
+                f'reason="inapplicable"|"absent_from_evidence") before Debrief.'
             )
     return issues

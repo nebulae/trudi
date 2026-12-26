@@ -70,7 +70,7 @@ def assess_readiness(log, include_synthesis=True):
                     "Latest reason.synthesize lists unresolved BLOCKERS: "
                     + "; ".join(real)
                     + ". Resolve them (run the tools or record why they are "
-                    "inapplicable), then re-run reason.synthesize before Report."
+                    "inapplicable), then re-run reason.synthesize before Debrief."
                 )
             if undertier:
                 warnings.append(
@@ -79,7 +79,7 @@ def assess_readiness(log, include_synthesis=True):
                     + ". To upgrade, re-run reason.evaluate_finding on the finding "
                     "with the new corroborating input_call_ids; on SUPPORTED, "
                     "re-record via record_finding(confidence=CONFIRMED, "
-                    "supersedes=<old finding call_id>). Not required for Report."
+                    "supersedes=<old finding call_id>). Not required for Debrief."
                 )
         else:
             # Legacy fallback for pre-structured traces: parse the prose conclusion.
@@ -99,14 +99,14 @@ def assess_readiness(log, include_synthesis=True):
                     issues.append(
                         "Latest reason.synthesize still lists BLOCKERS. Resolve the "
                         "blockers, run the requested tools or record why they are "
-                        "inapplicable, then re-run reason.synthesize before Report."
+                        "inapplicable, then re-run reason.synthesize before Debrief."
                     )
             elif _has_unnegated_blocker(latest_synthesize):
                 issues.append(
                     "Latest reason.synthesize still labels one or more gaps as "
-                    "BLOCKER. Return to Triage/Collect/Analyze as needed, run the "
+                    "BLOCKER. Return to the response actions loop (Scope / Collect / Analyze) as needed, run the "
                     "missing evidence work, then re-run reason.synthesize before "
-                    "Report. Do not try to satisfy this by rewording findings."
+                    "Debrief. Do not try to satisfy this by rewording findings."
                 )
 
     if include_synthesis:
@@ -168,13 +168,20 @@ def assess_readiness(log, include_synthesis=True):
             and bool((e.get("claim") or {}).get("answers_case_question"))
             for e in entries
         )
-        if not addressed:
+        # A Verify & Triage `stop` verdict answers the question on its own
+        # record: the detection was not an incident.
+        try:
+            from tools._gates._loop import verification_stopped as _vstopped
+            _stopped_cq = _vstopped(entries)
+        except Exception:
+            _stopped_cq = False
+        if not addressed and not _stopped_cq:
             issues.append(
                 f"Case question \"{case_question}\" is not answered by any CONFIRMED or "
                 f"LIKELY finding that declares answers_case_question=True. Record the "
-                f"finding that answers it (pass answers_case_question=True) before Report."
+                f"finding that answers it (pass answers_case_question=True) before Debrief."
             )
-        else:
+        elif addressed:
             # Competing-recipient coherence (warning). When the answer is a
             # delivery/dissemination finding but OTHER delivery findings name
             # DIFFERENT recipients, the single answer may have resolved one
@@ -333,7 +340,7 @@ def assess_readiness(log, include_synthesis=True):
         return find_disposition(idx_all, "principal", p_norm, reasons=reasons) is not None
 
     # ── Relevance model ──────────────────────────────────────────────────
-    # A registry identity is MANDATORY (must be settled before Report) only
+    # A registry identity is MANDATORY (must be settled before Debrief) only
     # when it is (a) a forced DAIR candidate / a principal the agent declared
     # created or interactively logged on, (b) a match against the case roster
     # the operator declared (misc.knowns_pattern_generate, server-stamped), or
@@ -397,7 +404,7 @@ def assess_readiness(log, include_synthesis=True):
                 f"disposition parks or excludes it. Pull the authentication artifact "
                 f"(Security 4624/4625 logon type + source address) and attribute it, "
                 f"or record {disposition_call('principal', shown, 'controller_unknown')} "
-                f"before Report."
+                f"before Debrief."
             )
 
     def _check_2():
@@ -436,7 +443,7 @@ def assess_readiness(log, include_synthesis=True):
                     f"source set was never touched by any tool — a declared "
                     f"channel requires its transfer-artifact sources to be examined "
                     f"(or settled with {disposition_call('source', src, 'absent_from_evidence')}) "
-                    f"before Report."
+                    f"before Debrief."
                 )
 
     def _check_3():
@@ -512,7 +519,7 @@ def assess_readiness(log, include_synthesis=True):
                     f"chat match) are un-dispositioned — reference each in a finding's "
                     f"entities/recipients, or settle it with "
                     f"{disposition_call('correspondent', '<address>', 'noise')} "
-                    f"(reason noise|out_of_scope|excluded), before Report. "
+                    f"(reason noise|out_of_scope|excluded), before Debrief. "
                     f"To settle many at once in ONE round-trip instead of a "
                     f"call-per-address grind, pass them together: "
                     f"{disposition_batch_hint('correspondent', 'noise')} — each entry "
@@ -533,7 +540,7 @@ def assess_readiness(log, include_synthesis=True):
                 f"sweep or comms-store read is evident in the trace (misc.knowns_pattern_generate, "
                 f"read.mail, readpst/pff_export, chat_db_export). Inventory all "
                 f"correspondents and cross-reference the recipient against the case roster "
-                f"before Report."
+                f"before Debrief."
             )
 
     def _check_4():
@@ -652,7 +659,7 @@ def assess_readiness(log, include_synthesis=True):
                 f"session_binding_call_ids), and nothing refutes the alternative (a finding "
                 f"with resolves='refuted', or {disposition_call('principal', n, 'refuted', evidence=True)}). "
                 f"'Controller unknown'/parked does not count — a sole-actor verdict cannot "
-                f"stand while '{n}' is unresolved. Resolve it (run the discriminators) before Report."
+                f"stand while '{n}' is unresolved. Resolve it (run the discriminators) before Debrief."
             )
             if _rank.get(tier, 1) >= 1 and ent_mandatory.get(n, True):
                 issues.append(msg)
@@ -697,7 +704,7 @@ def assess_readiness(log, include_synthesis=True):
                     f"and no typed hypothesis disposition settles it. A competing-principal "
                     f"hypothesis cannot be silently dropped — record the finding that resolves "
                     f"it (with a session binding, or resolves='refuted'), or "
-                    f"{disposition_call('hypothesis', hid, 'evidence_unavailable')}, before Report."
+                    f"{disposition_call('hypothesis', hid, 'evidence_unavailable')}, before Debrief."
                 )
             else:
                 open_generic.append(hid)
@@ -706,7 +713,7 @@ def assess_readiness(log, include_synthesis=True):
                 f"{len(open_generic)} hypothesis/es raised but never resolved "
                 f"({', '.join(open_generic[:5])}{'…' if len(open_generic) > 5 else ''}) — no "
                 f"finding cites them as tested_hypothesis_id. Resolve or disposition each "
-                f"before Report."
+                f"before Debrief."
             )
 
     def _check_5():
@@ -750,7 +757,7 @@ def assess_readiness(log, include_synthesis=True):
                 "in the trace (net.http_session_inventory or "
                 "net.pcap_identity_timeline). Run one of those tools, compare "
                 "all identities on the sender host/session, and disposition "
-                "competing accounts before Report."
+                "competing accounts before Debrief."
             )
         if has_verdict and has_pcap_activity and not has_knowns_sweep:
             issues.append(
@@ -758,7 +765,7 @@ def assess_readiness(log, include_synthesis=True):
                 "evidence, but no roster/knowns sweep is evident. Generate "
                 "person-username variants with misc.knowns_pattern_generate and "
                 "sweep the PCAP or pass the roster to net.pcap_identity_timeline "
-                "before Report."
+                "before Debrief."
             )
         if has_verdict and not has_pcap_activity and not has_logon_enum:
             issues.append(
@@ -768,7 +775,7 @@ def assess_readiness(log, include_synthesis=True):
                 "4624/4625/4778/4779, and no Linux last/wtmp). A sole-actor "
                 "verdict cannot stand without a logon-session inventory that "
                 "rules out a second principal operating the host — run it and "
-                "disposition every session before Report."
+                "disposition every session before Debrief."
             )
 
     def _check_6():
@@ -815,7 +822,7 @@ def assess_readiness(log, include_synthesis=True):
                 f"Previously-unseen identity '{shown}' surfaced during the investigation "
                 f"({how}) but nothing dispositions it: no CONFIRMED/LIKELY finding binds it "
                 f"to an actor with a session artifact, and no typed disposition settles it. "
-                f"Disposition '{shown}' before Report — "
+                f"Disposition '{shown}' before Debrief — "
                 f"{disposition_call('principal', shown, 'not_a_principal', evidence=True)} "
                 f"(reason excluded|not_a_principal|controller_unknown|evidence_unavailable)."
             )
@@ -938,7 +945,7 @@ def assess_readiness(log, include_synthesis=True):
                         f"(misc.chat_db_export / read.mail), or record "
                         f"misc.record_disposition(target_kind=\"source\", "
                         f"target_id=\"{fam}\", reason=\"absent_from_evidence\"|"
-                        f"\"inapplicable\") before Report."
+                        f"\"inapplicable\") before Debrief."
                     )
     except Exception as _e:
         import sys as _sys
@@ -968,7 +975,7 @@ def assess_readiness(log, include_synthesis=True):
                     "injector or exonerate one — run it over setupapi.dev.log, or "
                     "record misc.record_disposition(target_kind=\"source\", "
                     "target_id=\"device_inventory\", reason=\"absent_from_evidence\") "
-                    "before Report."
+                    "before Debrief."
                 )
     except Exception as _e:
         import sys as _sys
@@ -997,7 +1004,7 @@ def assess_readiness(log, include_synthesis=True):
                 "(misc.parse_scheduled_tasks / vol.scheduled_tasks), or record "
                 "misc.record_disposition(target_kind=\"source\", "
                 "target_id=\"scheduled_tasks\", reason=\"absent_from_evidence\"|"
-                "\"inapplicable\") before Report."
+                "\"inapplicable\") before Debrief."
             )
     except Exception as _e:
         import sys as _sys
@@ -1063,7 +1070,7 @@ def assess_readiness(log, include_synthesis=True):
                     f"no injector rule-out. A device that injects the account creation is "
                     f"the author at the keystroke level — rule the injector out with "
                     f"evidence (rule_outs / a device ruled_out disposition) or downgrade "
-                    f"and frame the injection alternative before Report."
+                    f"and frame the injection alternative before Debrief."
                 )
     except Exception as _e:
         import sys as _sys
@@ -1161,9 +1168,10 @@ def assess_readiness(log, include_synthesis=True):
         import sys as _sys
         print(f"[TRUDI WARN] body-read check failed: {_e}", file=_sys.stderr)
 
-    # Phase coverage (blocking): a report written without the collection/
-    # analysis phases skipped the systematic enumeration they force. Trace-
-    # derived (dair entries); live-monitoring investigation traces exempt.
+    # Phase coverage (blocking): a report written without one full pass of the
+    # response actions loop skipped the systematic work its waypoints force.
+    # Trace-derived (dair entries); live-monitoring investigation traces and a
+    # Verify & Triage `stop` close-out are exempt.
     try:
         from tools.dair import missing_report_phases
         _mp = missing_report_phases(entries)
@@ -1171,14 +1179,69 @@ def assess_readiness(log, include_synthesis=True):
             issues.append(
                 f"Phase coverage: the investigation never entered {', '.join(_mp)} "
                 f"(every dair_assess stayed in "
-                f"{', '.join(sorted({str(e.get('current_phase') or '') for e in entries if e.get('type') == 'dair_call'} - {''})) or 'Triage'}). "
-                f"A defensible report requires the full DAIR cycle — transition to "
-                f"{_mp[0]} (dair_assess stack_action=push), run its systematic "
-                f"collection, then re-synthesize before Report."
+                f"{', '.join(sorted({str(e.get('current_phase') or '') for e in entries if e.get('type') == 'dair_call'} - {''})) or 'Verify'}). "
+                f"A defensible report requires a full pass of the DAIR response actions "
+                f"loop (Scope → Collect → Analyze, and Recommend when a scoped item calls "
+                f"for a response) — transition to {_mp[0]} (dair_assess stack_action=push), "
+                f"do that waypoint's work, then re-synthesize before Debrief."
             )
     except Exception as _e:
         import sys as _sys
         print(f"[TRUDI WARN] phase-coverage check failed: {_e}", file=_sys.stderr)
+
+    # DAIR structure (static cases): the Verify & Triage verdict, the loop's
+    # iteration triggers, the recorded loop-exit decision and the root-cause
+    # question. All read from typed entries (dair_decision / ioc / disposition /
+    # finding claims) — never from prose. Live-monitoring traces are exempt.
+    try:
+        from core.evidence_kinds import is_live_monitoring_trace as _is_live
+        from tools._gates import _loop as _L
+        if not _is_live(entries) and any(e.get("type") == "dair_call" for e in entries):
+            _verdict = _L.latest_verification(entries)
+            if _verdict is None:
+                issues.append(
+                    "Verify & Triage verdict not recorded: DAIR's gate between the detection "
+                    "and the response effort was never decided. Record it — dair.verify("
+                    "verdict=\"continue\"|\"stop\"|\"defer\", risk=..., premise=<the detection>, "
+                    "rationale=..., evidence_call_ids=[<verifying tool calls>]).")
+            elif _verdict.get("verdict") != "stop":
+                _exit = _L.current_exit_decision(entries)
+                _op_exit = bool(_exit and _exit.get("decided_by") == "operator")
+                _trig = [] if _op_exit else _L.iteration_required(entries)
+                if _trig:
+                    _shown = "; ".join(f"{t['kind']}:{t['value']} (surfaced in {t['phase']})"
+                                       for t in _trig[:6])
+                    issues.append(
+                        f"Response actions loop not finished: {len(_trig)} indicator(s) / "
+                        f"candidate(s) surfaced after this pass's Scope and were never swept "
+                        f"across the evidence — {_shown}{' …' if len(_trig) > 6 else ''}. The "
+                        f"loop repeats until a pass surfaces nothing new: call dair_assess (it "
+                        f"starts another pass at Scope), sweep each item across every image / "
+                        f"capture / host / profile, then return to Debrief.")
+                if _exit is None:
+                    issues.append(
+                        "Loop-exit decision not recorded for the current pass: leaving the "
+                        "response actions loop is a recorded, attributed decision with the "
+                        "residual risks accepted. Record it — dair.exit_decision(rationale=..., "
+                        "operator_text=<the operator's words, pilot mode>); unattended runs "
+                        "are stamped unattended_default.")
+                from tools._gates._root_cause import root_cause_issue as _rci
+                _rc = _rci(entries)
+                if _rc:
+                    issues.append(_rc)
+                from tools._gates._response_plan import uncovered_items as _unc_items
+                _unc = _unc_items(entries)
+                if _unc:
+                    _shown = ", ".join(f"{u['ioc_type']}:{u['value']}" for u in _unc[:8])
+                    warnings.append(
+                        f"{len(_unc)} malicious IOC(s) carry no response recommendation: "
+                        f"{_shown}{' …' if len(_unc) > 8 else ''}. Record the contain / "
+                        f"eradicate / recover action for each with misc.record_recommendation "
+                        f"(each cites a CONFIRMED or LIKELY finding; nothing is performed). "
+                        f"Listed in the report as scoped items without a recommendation.")
+    except Exception as _e:
+        import sys as _sys
+        print(f"[TRUDI WARN] DAIR structure check failed: {_e}", file=_sys.stderr)
 
     # DAIR verification challenges left verified:null and never run — the
     # max-pass cap may not override them; this is the report-time backstop.
@@ -1219,7 +1282,7 @@ def assess_readiness(log, include_synthesis=True):
 
     # Work-order completion (block-late). A forensic tool that was blocked by the
     # DAIR-batch gate and then neither re-run nor dispositioned is a dropped
-    # work-order item — surface it so it is closed before Report.
+    # work-order item — surface it so it is closed before Debrief.
     try:
         from tools._gates.work_order import unretried_blocks, unrun_priority_tools
         issues.extend(unretried_blocks(entries))
@@ -1267,7 +1330,7 @@ def assess_readiness(log, include_synthesis=True):
             warnings.append(
                 f"{len(_leads)} open scoping lead(s) — a pivot or flagged IOC not yet driven "
                 f"to a finding or settled by a typed disposition: {_shown}"
-                f"{' …' if len(_leads) > 6 else ''}. Scan is scoping: pursue each to depth "
+                f"{' …' if len(_leads) > 6 else ''}. Scope is scoping: pursue each to depth "
                 f"(deeper on this host or another host), then cite it in a finding or record "
                 f"a typed disposition (principal / host / device / source). Symmetric — "
                 f"scoping may equally exonerate; a lead left un-followed is a blind spot."

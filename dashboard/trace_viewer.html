@@ -308,6 +308,8 @@
       <label><input type="checkbox" class="type-filter" value="finding_retracted" checked><span class="pill refused">RETRACT</span><span class="count" data-count="finding_retracted">0</span></label>
       <label><input type="checkbox" class="type-filter" value="phase_transition" checked><span class="pill phase">⇄ PHASE</span><span class="count" data-count="phase_transition">0</span></label>
       <label><input type="checkbox" class="type-filter" value="ioc" checked><span class="pill ioc">☣ IOC</span><span class="count" data-count="ioc">0</span></label>
+      <label><input type="checkbox" class="type-filter" value="dair_decision" checked><span class="pill dair">⚖ DECISION</span><span class="count" data-count="dair_decision">0</span></label>
+      <label><input type="checkbox" class="type-filter" value="recommendation" checked><span class="pill phase">🛡 REC</span><span class="count" data-count="recommendation">0</span></label>
       <label><input type="checkbox" class="type-filter" value="user_message" checked><span class="pill narration">USER</span><span class="count" data-count="user_message">0</span></label>
       <label><input type="checkbox" class="type-filter" value="run_profile"><span class="pill narration">profile</span><span class="count" data-count="run_profile">0</span></label>
       <div id="type-filters-extra"></div>
@@ -728,6 +730,26 @@ function entrySummary(e) {
         line: escapeHtml(shorten(e.content || '', 120)),
         meta: '',
       };
+    case 'dair_decision': {
+      const isV = e.decision_kind === 'verification';
+      const risks = Array.isArray(e.residual_risks) ? e.residual_risks.length : 0;
+      return {
+        pill: '<span class="pill dair">⚖ DECISION</span>',
+        line: isV
+          ? `Verify &amp; Triage → <b>${escapeHtml(e.verdict || '')}</b>${e.risk ? ' · risk ' + escapeHtml(e.risk) : ''}${e.classification ? ' · ' + escapeHtml(e.classification) : ''}`
+          : `Loop exit after pass ${escapeHtml(String(e.loop_pass ?? '?'))} · ${risks} residual risk${risks === 1 ? '' : 's'} accepted`,
+        meta: `decided by <code>${escapeHtml(e.decided_by || '—')}</code> ` + escapeHtml(shorten(e.rationale || e.missing || '', 90)),
+      };
+    }
+    case 'recommendation': {
+      const fc = Array.isArray(e.finding_call_ids) ? e.finding_call_ids : [];
+      const chips = fc.slice(0, 5).map(c => _linkChip(c, `→ #${c}`)).join('');
+      return {
+        pill: '<span class="pill phase">🛡 REC</span>',
+        line: `<code>${escapeHtml(e.action_kind || '')}</code> ${escapeHtml(shorten(e.target || '', 60))} — ${escapeHtml(shorten(e.action || '', 110))}`,
+        meta: (e.withdrawn ? 'withdrawn ' : 'not performed ') + chips,
+      };
+    }
     case 'run_profile':
       return {
         pill: '<span class="pill narration">profile</span>',
@@ -1243,7 +1265,7 @@ function renderPhaseTransition(e) {
       ${e.trigger ? `<span class="k">trigger</span><span class="v"><code>${escapeHtml(e.trigger)}</code></span>` : ''}
       ${refs.length ? `<span class="k">caused by</span><span class="v">${refs.map(c => { const x = State.entriesById.get(c); return _linkChip(c, `#${c}${x ? ' ' + _toolLabel(x) : ''}`); }).join('')}</span>` : ''}
     </div>
-    <p style="color:var(--fg-dim);font-size:11px;">A server-initiated phase move (not a DAIR recommendation): e.g. a Report-phase call that needed evidence sent the investigation back to ${escapeHtml(e.to_phase || 'Collect')}.</p>
+    <p style="color:var(--fg-dim);font-size:11px;">A server-initiated phase move (not a DAIR recommendation): e.g. a Debrief-phase call that needed evidence sent the investigation back to ${escapeHtml(e.to_phase || 'Collect')}.</p>
   `;
 }
 

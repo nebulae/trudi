@@ -713,7 +713,7 @@ class TestExecutionLogFields:
         ok_entry = next(e for e in log._entries if e.get("call_id") == ok)
         assert "error" not in ok_entry and "backend_meta" not in ok_entry
         dcid = log.record_dair_call(
-            current_phase="Triage", phase_rationale="", transition_recommended=False,
+            current_phase="Verify", phase_rationale="", transition_recommended=False,
             next_phase="", transition_rationale="", stack_action="stay",
             investigation_focus="", error="boom", backend_meta={"attempts": 1},
         )

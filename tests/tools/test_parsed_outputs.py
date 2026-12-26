@@ -60,7 +60,7 @@ def test_source_disposition_settles_a_file_or_its_directory(tmp_path):
 
 def test_dair_block_from_collect_on(tmp_path):
     entries = _trace(tmp_path)
-    assert P.dair_block(entries, "Triage") == ""
+    assert P.dair_block(entries, "Verify") == ""
     block = P.dair_block(entries, "Analyze")
     assert "UNREAD PARSER OUTPUT (2 table(s)" in block and "Wifi.csv (1 records" in block
 

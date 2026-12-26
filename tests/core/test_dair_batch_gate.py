@@ -36,37 +36,37 @@ class TestPhaseGate:
         assert block is False and "cold start" in reason
 
     def test_triage_phase_allows(self, log):
-        _dair(log, "Triage")
+        _dair(log, "Verify")
         _tool(log)
         assert _decide(log)[0] is False
 
     def test_collect_phase_allows_unbounded_batch(self, log):
         # The regression: a long lead-following batch must not be blocked.
-        _dair(log, "Triage", nxt="Collect", action="push")
+        _dair(log, "Verify", nxt="Collect", action="push")
         for _ in range(40):
             _tool(log)
         block, reason = _decide(log)
         assert block is False and "Collect" in reason
 
     def test_analyze_and_scan_allow(self, log):
-        for ph in ("Analyze", "Scan"):
-            _dair(log, "Triage", nxt=ph, action="push")
+        for ph in ("Analyze", "Scope"):
+            _dair(log, "Verify", nxt=ph, action="push")
             assert _decide(log)[0] is False, ph
 
     def test_report_phase_blocks(self, log):
-        _dair(log, "Analyze", nxt="Report", action="push")
+        _dair(log, "Analyze", nxt="Debrief", action="push")
         block, reason = _decide(log)
-        assert block is True and "Report" in reason and "dair_assess" in reason
+        assert block is True and "Debrief" in reason and "dair_assess" in reason
 
     def test_report_then_return_to_collect_reopens(self, log):
-        _dair(log, "Analyze", nxt="Report", action="push")
+        _dair(log, "Analyze", nxt="Debrief", action="push")
         assert _decide(log)[0] is True
         # DAIR directs a return to a collection phase (Report blocker → Collect).
-        _dair(log, "Report", nxt="Collect", action="push")
+        _dair(log, "Debrief", nxt="Collect", action="push")
         assert _decide(log)[0] is False
 
     def test_findings_and_narration_never_affect_the_gate(self, log):
-        _dair(log, "Triage", nxt="Collect", action="push")
+        _dair(log, "Verify", nxt="Collect", action="push")
         for _ in range(30):
             log.record_agent_message("noise")
             log.record_finding("f", "LIKELY", "s", 1)

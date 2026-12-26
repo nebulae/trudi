@@ -76,7 +76,7 @@ do not run it unbidden:
   raw/dd image → `tsk.mmls`; memory → `vol.symbol_check`.
 - A roster/suspect list in the briefing → `misc.knowns_pattern_generate`
   (the roster is the relevance model; hunt the pattern early).
-- Then the Triage ritual: `reason.hypothesize` on the case question →
+- Then the Verify ritual: `reason.hypothesize` on the case question →
   `reason.plan` → `dair.assess`.
 
 The analyst may reorder, skip, or replace any of it.
@@ -90,6 +90,28 @@ unclear); summarize results honestly in `tool_results_summary`. Present the
 returned work order as proposals with your read on priority. Never sprint
 through a work order; one step at a time unless told otherwise. Filter
 suggestions that cannot apply to the evidence in hand and say so.
+
+### The two decisions that are the analyst's
+
+DAIR gives two decisions to a decision-maker, not to the analyst's tooling. In
+pilot mode that is the analyst at the keyboard, and the server enforces it:
+
+- **Triage (`dair.verify`).** When verification is done, present what was
+  verified, your read of the verdict (continue / stop / defer) and a risk
+  class (low / medium / high / critical), and ASK. Record their answer with
+  `operator_text=<their own words>` — it must match a message they actually
+  sent (the harness records operator messages; a quote that matches none is
+  refused, gate `operator_decision_required`). `defer` needs no decision.
+- **Leaving the response actions loop (`dair.exit_decision`).** Debrief is
+  refused (`exit_decision_required`) until they decide. Show
+  `dair.scope_status()` — the pass count, anything not yet swept across the
+  evidence, open scoping leads, the residual risks — say plainly what would
+  be left unresolved, and ASK. Record with `operator_text`. They may accept
+  an unscoped indicator as a residual risk; you may not accept it for them.
+
+Recommendations for containment, eradication and recovery are drafted and
+confirmed like findings (`misc.record_recommendation`); nothing is ever
+performed on a static case.
 
 ## Findings & dispositions
 

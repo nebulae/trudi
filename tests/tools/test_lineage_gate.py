@@ -14,7 +14,7 @@ def _seed_log_ready_for_confirmed(tmp_path, n_pad_entries=0):
     from core.execution_log import ExecutionLog
     l = ExecutionLog()
     l.configure("LINEAGE", str(tmp_path / "trace.json"))
-    l.record_dair_call("Triage", "", False, "", "", "stay", "")
+    l.record_dair_call("Verify", "", False, "", "", "stay", "")
     tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
     l.record_reason_call("reason_hypothesize", True, "ok", {})
     l.record_reason_call(
@@ -82,7 +82,7 @@ class TestLineageGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("GENESIS", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         # 2 entries — well within genesis grace
         assert len(l._entries) < 5

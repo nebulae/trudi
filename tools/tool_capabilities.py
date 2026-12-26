@@ -13,13 +13,13 @@ import re
 import shutil
 
 
-MANIFEST_VERSION = "2026-09-24.2"
+MANIFEST_VERSION = "2026-11-10.1"
 
 
 _CAPABILITIES: list[dict] = [
     {
         "id": "reasoning_control",
-        "phases": ["Triage", "Analyze", "Report"],
+        "phases": ["Verify", "Analyze", "Debrief"],
         "evidence": ["all"],
         "purpose": "Plan, hypothesize, challenge, and prepare report synthesis.",
         "tools": [
@@ -36,8 +36,29 @@ _CAPABILITIES: list[dict] = [
         ],
     },
     {
+        "id": "dair_waypoint_records",
+        "phases": ["Verify", "Scope", "Analyze", "Recommend", "Debrief"],
+        "evidence": ["all"],
+        "purpose": ("Typed DAIR records: the Verify & Triage verdict (dair.verify — "
+                    "leaves the Verify gate), the indicator inventory Scope sweeps "
+                    "(misc.record_ioc), typed settlements (misc.record_disposition, "
+                    "incl. target_kind='root_cause'), response recommendations for "
+                    "Collect / Analyze / Recommend (misc.record_recommendation — never "
+                    "executed), the loop-exit decision (dair.exit_decision) and the "
+                    "computed scope ledger (dair.scope_status)."),
+        "tools": [
+            "dair.verify",
+            "dair.scope_status",
+            "dair.exit_decision",
+            "misc.record_ioc",
+            "misc.list_iocs",
+            "misc.record_disposition",
+            "misc.record_recommendation",
+        ],
+    },
+    {
         "id": "produced_output_reads",
-        "phases": ["Collect", "Analyze", "Scan", "Report"],
+        "phases": ["Scope", "Collect", "Analyze", "Debrief"],
         "evidence": ["all"],
         "purpose": ("Traced, citable reads of PRODUCED output — CSV/JSON/TXT under "
                     "analysis|exports|reports (read.output: query/columns/where) "
@@ -51,7 +72,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "memory_process_network",
-        "phases": ["Triage", "Analyze", "Scan"],
+        "phases": ["Verify", "Scope", "Analyze"],
         "evidence": ["memory"],
         "purpose": "Enumerate processes, command lines, sessions, injected memory (and decode Cobalt Strike beacon configs from it), and network sockets from memory.",
         "tools": [
@@ -71,7 +92,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "disk_filesystem_timeline",
-        "phases": ["Collect", "Analyze"],
+        "phases": ["Scope", "Collect", "Analyze"],
         "evidence": ["disk", "mounted_fs"],
         "purpose": "Collect filesystem listings, file bodies, execution artifacts, and timeline data.",
         "tools": [
@@ -91,7 +112,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "windows_registry_identity",
-        "phases": ["Collect", "Analyze"],
+        "phases": ["Scope", "Collect", "Analyze"],
         "evidence": ["disk", "memory"],
         "purpose": "Resolve registry persistence, account bindings, app execution, and identity clues.",
         "tools": [
@@ -110,7 +131,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "windows_event_logs",
-        "phases": ["Collect", "Analyze"],
+        "phases": ["Scope", "Collect", "Analyze"],
         "evidence": ["disk", "live"],
         "purpose": "Parse Windows event logs for authentication, service, task, PowerShell, and timeline events.",
         "tools": [
@@ -123,7 +144,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "comms_stores",
-        "phases": ["Collect", "Analyze"],
+        "phases": ["Scope", "Collect", "Analyze"],
         "evidence": ["disk", "mounted_fs"],
         "purpose": ("Extract and enumerate communications stores — mail OST/PST "
                     "(readpst/pff_export) and chat/messenger sqlite "
@@ -141,7 +162,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "mobile_device",
-        "phases": ["Collect", "Analyze"],
+        "phases": ["Scope", "Collect", "Analyze"],
         "evidence": ["mobile"],
         "purpose": ("Parse a phone extraction. Android (full-filesystem tree, zip/"
                     "tar, raw image): ALEAPP (SMS/RCS, calls, contacts, chat apps, "
@@ -160,7 +181,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "network_pcap",
-        "phases": ["Triage", "Collect", "Analyze", "Scan"],
+        "phases": ["Verify", "Scope", "Collect", "Analyze"],
         "evidence": ["pcap"],
         "purpose": "Extract DNS, HTTP, sessions, identities, IPs, and payload streams from packet captures.",
         "tools": [
@@ -177,7 +198,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "static_file_triage",
-        "phases": ["Triage", "Analyze", "Scan"],
+        "phases": ["Verify", "Scope", "Analyze"],
         "evidence": ["file", "mounted_fs"],
         "purpose": ("Identify, hash, grep, inspect, and classify files or extracted "
                     "payloads; detect/recover Acropalypse-cropped screenshots; export "
@@ -199,7 +220,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "ioc_scan_enrichment",
-        "phases": ["Scan", "Analyze"],
+        "phases": ["Scope", "Analyze"],
         "evidence": ["file", "memory", "pcap", "mounted_fs"],
         "purpose": "Sweep for known indicators and enrich hashes, IPs, and domains.",
         "tools": [
@@ -216,7 +237,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "anti_forensics",
-        "phases": ["Analyze", "Scan"],
+        "phases": ["Scope", "Analyze"],
         "evidence": ["disk", "memory"],
         "purpose": "Check for timestomping, log clearing, Sysmon evasion, USN gaps, and prefetch deletion.",
         "tools": [
@@ -229,7 +250,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "live_endpoint",
-        "phases": ["Triage", "Collect", "Analyze", "Scan"],
+        "phases": ["Verify", "Scope", "Collect", "Analyze"],
         "evidence": ["live"],
         "purpose": "Read-only live endpoint enumeration through fixed SSH argv wrappers.",
         "tools": [
@@ -248,7 +269,7 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "id": "cross_artifact_correlation",
-        "phases": ["Analyze", "Report"],
+        "phases": ["Analyze", "Debrief"],
         "evidence": ["all"],
         "purpose": "Join process/file/network evidence, validate ATT&CK IDs, assess coverage, and attribute observed TTPs.",
         "tools": [

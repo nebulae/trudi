@@ -8,7 +8,7 @@ from core.execution_log import ExecutionLog
 def _seed_log(tmp_path):
     l = ExecutionLog()
     l.configure("CORR-001", str(tmp_path / "trace.json"))
-    l.record_dair_call("Triage", "", False, "", "", "stay", "")
+    l.record_dair_call("Verify", "", False, "", "", "stay", "")
     return l
 
 

@@ -35,11 +35,11 @@ TRUDI is a **three-model system** — one analyst and two independently-configur
 
 **Claude (primary analyst)** — orchestrates the investigation, selects tools, runs them via the TRUDI MCP server, interprets output, and writes the report.
 
-**DAIR phase director** (`dair.*`) — runs the investigation as a recursive state machine (Triage → Collect → Analyze → Scan → Report). After every tool batch, `dair_assess` re-reads the evidence picture, decides the next phase, and emits a bound `priority_tools` work order. **DAIR prescribes; Claude executes.** Its backend is configured independently via `DAIR_BACKEND`.
+**DAIR phase director** (`dair.*`) — runs the investigation through the stages of the Dynamic Approach to Incident Response as a read-only forensic examination runs them: Verify → [ Scope → Collect → Analyze → Recommend ]* → Debrief (DAIR's Verify & Triage, Scope, Contain, Eradicate, Recover, Debrief — the loop's stages are named for what TRUDI actually does, because nothing is ever contained, eradicated or recovered). The bracketed response actions loop repeats until a pass surfaces no new indicator; Every response action is a typed recommendation in the report, never performed. After every tool batch, `dair_assess` re-reads the evidence picture, decides the next phase, and emits a bound `priority_tools` work order. **DAIR prescribes; Claude executes.** Its backend is configured independently via `DAIR_BACKEND`.
 
 **Adversarial reviewer** (`reason.*`) — challenges the investigation from two directions:
 
-1. **Upstream** — at each Triage entry it generates a prioritized plan and competing hypotheses (including at least one non-leading actor/mechanism), binding which discriminating tools run first.
+1. **Upstream** — at each Verify entry it generates a prioritized plan and competing hypotheses (including at least one non-leading actor/mechanism), binding which discriminating tools run first.
 2. **Downstream** — before any conclusion reaches the report it evaluates the finding, scores confidence, checks citations, and runs a pre-report gate — flagging unsupported claims, logical gaps, and alternative explanations.
 
 Both reasoning surfaces are swappable and **first-class in both directions**: `REASON_BACKEND` and `DAIR_BACKEND` each accept the Claude API or any OpenAI-compatible / local endpoint — a thinking model such as **Qwen3** or **DeepSeek-R1**, or a security-tuned local model such as **Titus** — over vLLM / SGLang / llama.cpp, and the two surfaces may run on different models. The models exchange structured `DIRECTIVES` blocks that bind tool selection for the next phase. Disagreements are resolved by a capped self-correction loop (max 3 iterations); unresolved items are reported as `UNCERTAIN` rather than dropped.
@@ -54,9 +54,9 @@ case opened
     ├─ misc.start_execution_log           ← trace log initialized
     ├─ [parallel] pre-plan triage         ← ez.recmd_hive ×3 + vol.symbol_check + hash.verify_evidence_hash
     ├─ reason.hypothesize (case question)  ← competing hypotheses, incl. ≥1 non-leading
-    ├─ reason.plan                         ← prioritized Triage plan
+    ├─ reason.plan                         ← prioritized investigation plan
     │
-    └─ DAIR loop ── repeats until next_phase = Report ───────────────┐
+    └─ DAIR loop ── Verify → [Scope → Collect → Analyze → Recommend]* ─┐
          ├─ dair.assess              ← phase decision + priority_tools work order
          ├─ [tool batch — disk, memory, artifacts, network, …]       │  (+ optional curiosity probes)
          │      └─ reason.hypothesize     ← per suspicious artifact   │
@@ -66,7 +66,7 @@ case opened
     ├─ reason.evaluate_finding / confidence_score / cite_check
     ├─ misc.record_finding                 ← gated, linked to source call_id
     │
-    (Report phase)
+    (Debrief phase)
     ├─ reason.synthesize                   ← cross-finding consistency check
     ├─ reason.pre_report_check             ← blocks until findings + attribution resolved
     ├─ misc.export_execution_log           ← trace written to reports/
@@ -335,6 +335,7 @@ Beyond static-image investigation, TRUDI can watch a live endpoint via Velocirap
 | `reports/<CASE_ID>_trace.md` | Human-readable audit trail — every tool call, reason call, and confirmed finding with UTC timestamps |
 | `reports/<CASE_ID>_trace.json` | Machine-readable trace — same data, structured for ingestion |
 | `analysis/<CASE_ID>_trace.json` | Live trace (written incrementally during the investigation) |
+| `reports/<CASE_ID>_replay.sh` | Replay script — every command with its exact arguments and the reasoning around it, runnable step by step and interactively by another analyst; re-checks the evidence hashes and compares each step's output with the original run. A working copy at `analysis/<CASE_ID>_replay.sh` is kept current during the run. See [Replay script](docs/replay.md) |
 | `exports/` | Raw tool output — MFT CSV, EVTX exports, prefetch, registry, amcache, shimcache, USN journal, netscan, etc. |
 
 ## Trace dashboard
@@ -382,6 +383,7 @@ Every investigation writes a live JSON trace; the bundled dashboard renders it i
 | [Accuracy report](docs/accuracy-report.md) | False positives, missed artifacts, hallucinations caught in testing, confidence calibration, and an evidence-integrity / spoliation section |
 | [Try it out](docs/try-it-out.md) | Browse a finished run in ~2 min (no key), or drive a fresh investigation end-to-end |
 | [Execution logs](cases/vanko/README.md) | A committed run's trace + report + console; every bundled case under [cases/](cases/) ships its full trace (`reports/<CASE_ID>_trace.{json,md}` via `misc.export_execution_log`) |
+| [Replay script](docs/replay.md) | The runnable, annotated record of an investigation: how to run it, relocate it, and what it compares |
 | [Demo video](https://youtu.be/Dbx5DcH6V5E) | End-to-end run walkthrough |
 
 Experimental extras: [live-monitoring walkthrough](demo/live-monitoring/README.md) (Velociraptor + auto-protect) and [live-endpoint triage](docs/live-endpoint-testing.md) (read-only `live.*` over SSH).

@@ -24,7 +24,7 @@ vol_cmdline(image=...)
 # tool results from the prior batch had cids 17, 18, 19
 dair.assess(
     tool_results_summary="vol.pstree showed orphaned PID <PID>; vol.netscan flagged a beacon to <C2_IP>:<PORT>",
-    phase_stack="[{\"phase\": \"Triage\", \"depth\": 0}]",
+    phase_stack="[{\"phase\": \"Verify\", \"depth\": 0}]",
     input_call_ids=[17, 18, 19],
 )
 

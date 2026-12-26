@@ -323,7 +323,7 @@ def _seed_log_with_dair(tmp_path):
     from core.execution_log import ExecutionLog
     l = ExecutionLog()
     l.configure("TEST", str(tmp_path / "trace.json"))
-    l.record_dair_call("Triage", "", False, "", "", "stay", "")
+    l.record_dair_call("Verify", "", False, "", "", "stay", "")
     return l
 
 
@@ -343,7 +343,7 @@ def _seed_log_ready_for_confirmed(tmp_path, description: str = ""):
     from core.execution_log import ExecutionLog
     l = ExecutionLog()
     l.configure("TEST", str(tmp_path / "trace.json"))
-    l.record_dair_call("Triage", "", False, "", "", "stay", "")
+    l.record_dair_call("Verify", "", False, "", "", "stay", "")
     tool_id = l.record_tool_call("vol.psscan", True, False, 0, 0)
     # hypothesize_required satisfaction (only matters when description
     # contains a keyword from _HYPOTHESIZE_KEYWORDS).
@@ -458,7 +458,7 @@ class TestRecordFindingEvaluateVerdictGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_reason_call(
             "reason_evaluate_finding", True,
@@ -483,7 +483,7 @@ class TestRecordFindingEvaluateVerdictGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         # hypothesize_required + confidence_and_citation satisfaction
         # (description has no keyword but CONFIRMED still needs confidence
@@ -506,7 +506,7 @@ class TestRecordFindingEvaluateVerdictGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_reason_call("reason_evaluate_finding", True, "VERDICT: SUPPORTED", {})
         l.record_reason_call("reason_evaluate_finding", True, "VERDICT: CHALLENGED", {})
@@ -523,7 +523,7 @@ class TestRecordFindingEvaluateVerdictGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_reason_call("reason_evaluate_finding", True, "VERDICT: UNCERTAIN", {})
         with patch("core.execution_log.log", l):
@@ -546,7 +546,7 @@ class TestRecordFindingEvaluateVerdictGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         a_ins = {"user_message": "cron persistence root crontab evil.sh"}
         l.record_reason_call("reason_confidence_score", True,
@@ -574,7 +574,7 @@ class TestRecordFindingEvaluateVerdictGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_reason_call("reason_evaluate_finding", True, "VERDICT: CHALLENGED", {})
         with patch("core.execution_log.log", l):
@@ -622,7 +622,7 @@ class TestRecordFindingDairGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         for _ in range(31):
             l.record_reason_call("reason_hypothesize", True, "ok", {})
         with patch("core.execution_log.log", l):
@@ -639,7 +639,7 @@ class TestRecordFindingEvaluateGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         with patch("core.execution_log.log", l):
             r = record_finding("malicious .exe", "CONFIRMED", "ez.mftecmd", linked_call_id=tid, input_call_ids=[tid])
@@ -671,7 +671,7 @@ class TestRecordFindingEvaluateGate:
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         # 31 dair_calls push the evaluate call out of the 30-entry window
         for _ in range(31):
-            l.record_dair_call("Triage", "", False, "", "", "stay", "")
+            l.record_dair_call("Verify", "", False, "", "", "stay", "")
         with patch("core.execution_log.log", l):
             r = record_finding("malicious .exe", "CONFIRMED", "ez.mftecmd", linked_call_id=tid, input_call_ids=[tid])
         assert r["success"] is False
@@ -968,7 +968,7 @@ class TestRecordAgentMessageWithFindings:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("RAM-001", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.netscan", True, False, 0, 0,
                                   stdout_excerpt="PID 7092 -> 192.0.2.10:8080")
         l.record_reason_call("reason_hypothesize", True, "hypothesis OK", {})
@@ -1061,7 +1061,7 @@ class TestRecordAgentMessageWithFindings:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("RAM-003", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         with patch("core.execution_log.log", l):
             r = record_agent_message(
                 content="possible anomaly",
@@ -1106,7 +1106,7 @@ class TestRecordFindingMcpRoutingGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("MCP-ROUTE", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         cid = self._append_bash_tool_call(l, cmd)
         # confirmed_requires_supported_evaluate + confidence_and_citation +
         # hypothesize_required satisfied — only mcp_routing should refuse.
@@ -1155,7 +1155,7 @@ class TestRecordFindingMcpRoutingGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("MCP-ROUTE", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         # Bash command that doesn't run a forensic binary — should not trip mcp_routing.
         cid = self._append_bash_tool_call(l, "ls /cases/example-case/analysis")
         l.record_reason_call("reason_hypothesize", True, "OK", {})
@@ -1241,7 +1241,7 @@ class TestRecordFindingConfidenceScoreCiteCheckGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("CONF-CITE", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_reason_call("reason_hypothesize", True, "OK", {})
         l.record_reason_call("reason_evaluate_finding", True, "VERDICT: SUPPORTED", {})
@@ -1357,7 +1357,7 @@ class TestConfirmedEvaluateSingleUseFallback:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("SINGLE-USE", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_reason_call("reason_hypothesize", True, "OK", {})
         return l, tid
@@ -1424,7 +1424,7 @@ class TestRecordFindingInlineSupportingEvidence:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("INLINE", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.netscan", True, False, 0, 0)
         l.record_reason_call("reason_hypothesize", True, "OK", {})
         l.record_reason_call("reason_evaluate_finding", True, "VERDICT: SUPPORTED", {})
@@ -1470,7 +1470,7 @@ class TestRecordFindingInlineSupportingEvidence:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("INLINE", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.netscan", True, False, 0, 0)
         desc = "Masquerade /tmp/.kworkerd is a copy of /bin/sleep"
         with patch("core.execution_log.log", l):
@@ -1494,7 +1494,7 @@ class TestRecordFindingInlineSupportingEvidence:
         from tools._gates._claims import normalize_claim
         l = ExecutionLog()
         l.configure("CLAIMMATCH", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("dotnet EvtxECmd.dll -f Security.evtx", True, False, 0, 0)
         ev_claim = normalize_claim(claim_kind="positive", category="persistence",
                                    act="account_creation", entities=["helpsvc"])
@@ -1529,7 +1529,7 @@ class TestRecordFindingHypothesizeGate:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("HYP-REQ", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         tid = l.record_tool_call("vol.psscan", True, False, 0, 0)
         # independent corroborating artifacts so the J-1 tier contract reaches
         # CONFIRMED for c2 (process + network) and presence (process + MFT)
@@ -1620,7 +1620,7 @@ class TestExportRequiresPreReportCheck:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("EXPORT", str(tmp_path / "trace.json"))
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         with patch("core.execution_log.log", l), \
              patch("tools.misc.assert_output_safe", lambda *a, **kw: None):
             r = export_execution_log(str(tmp_path / "out"))
@@ -1633,7 +1633,7 @@ class TestExportRequiresPreReportCheck:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("EXPORT", str(tmp_path / "trace.json"))
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_pre_report_check", True,
                              "READY_TO_REPORT: false\nBLOCKING_ISSUES (1): ...", {},
                              extra={"ready_to_report": False})
@@ -1649,7 +1649,7 @@ class TestExportRequiresPreReportCheck:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("EXPORT", str(tmp_path / "trace.json"))
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_pre_report_check", True,
                              "READY_TO_REPORT: true\nBLOCKING_ISSUES (0): none", {})
         with patch("core.execution_log.log", l), \
@@ -1662,7 +1662,7 @@ class TestExportRequiresPreReportCheck:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("EXPORT", str(tmp_path / "trace.json"))
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_pre_report_check", True,
                              "READY_TO_REPORT: true\nBLOCKING_ISSUES (0): none", {},
                              extra={"ready_to_report": True,
@@ -1681,7 +1681,7 @@ class TestWriteFinalReportRequiresPreReportCheck:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("REPORT", str(tmp_path / "trace.json"))
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         out = tmp_path / "reports" / "report.md"
         with patch("core.execution_log.log", l):
             r = write_final_report(str(out), "# Report\n")
@@ -1694,7 +1694,7 @@ class TestWriteFinalReportRequiresPreReportCheck:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("REPORT", str(tmp_path / "trace.json"))
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_pre_report_check", True,
                              "READY_TO_REPORT: false\nBLOCKING_ISSUES (1): ...", {},
                              extra={"ready_to_report": False})
@@ -1710,7 +1710,7 @@ class TestWriteFinalReportRequiresPreReportCheck:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("REPORT", str(tmp_path / "trace.json"))
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_pre_report_check", True,
                              "READY_TO_REPORT: true\nBLOCKING_ISSUES (0): none", {},
                              extra={"ready_to_report": True,
@@ -1719,7 +1719,11 @@ class TestWriteFinalReportRequiresPreReportCheck:
         with patch("core.execution_log.log", l):
             r = write_final_report(str(out), "# Report\n")
         assert r["success"] is True
-        assert out.read_text() == "# Report\n"
+        written = out.read_text()
+        assert written.startswith("# Report\n")
+        # the server appends the DAIR record (verdict, loop, root cause) to every
+        # static-case report
+        assert "## DAIR record" in written
         assert r.get("_trudi_call_id")
 
     def test_adjudicated_limitations_are_appended(self, tmp_path):
@@ -1728,7 +1732,7 @@ class TestWriteFinalReportRequiresPreReportCheck:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("REPORT", str(tmp_path / "trace.json"))
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_pre_report_check", True, "READY_TO_REPORT: true", {},
                              extra={"ready_to_report": True,
                                     "readiness_fingerprint": state_fingerprint(l._entries, l._case_id),

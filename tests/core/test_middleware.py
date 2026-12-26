@@ -66,30 +66,48 @@ class TestDairGateMiddleware:
         from core.middleware import NarrationMiddleware
         l = ExecutionLog()
         l.configure("MW-002b", str(tmp_path / "trace.json"))
-        l.record_dair_call("Analyze", "", True, "Report", "", "push", "")
+        l.record_dair_call("Analyze", "", True, "Debrief", "", "push", "")
         mw = NarrationMiddleware()
         with patch("core.execution_log.log", l):
             _, call_next = asyncio.run(_run_middleware(mw, "vol_psscan"))
         assert call_next.await_count == 1 and l._current_phase == "Collect"
-        assert l._phase_stack[-2]["phase"] == "Report"
+        assert l._phase_stack[-2]["phase"] == "Debrief"
 
     @pytest.mark.parametrize('correction', [False, True])
-    def test_submission_in_report_requires_revision_target(self, tmp_path, correction):
+    def test_submission_in_debrief_moves_the_phase_only_for_a_new_finding(self, tmp_path, correction):
+        # A correction (supersedes=) is Debrief work and stays there. A NEW
+        # finding is evidence work: it is let through and the server records the
+        # move to Collect, so the phase changes when the work starts.
         from core.execution_log import ExecutionLog
         from core.middleware import NarrationMiddleware
-        from fastmcp.exceptions import ToolError
         log = ExecutionLog()
         log.configure('SUBMISSION-REPORT', str(tmp_path / 'trace.json'), save_session=False)
         parent = log.record_finding('Previous claim', 'SUSPECTED')
-        log.record_dair_call('Analyze', '', True, 'Report', '', 'push', '')
+        log.record_dair_call('Analyze', '', True, 'Debrief', '', 'push', '')
         args = {'supersedes': parent} if correction else {}
         with patch('core.execution_log.log', log):
-            if correction:
-                _, next_call = asyncio.run(_run_middleware(NarrationMiddleware(), 'misc_submit_finding', args))
-                assert next_call.await_count == 1
-            else:
-                with pytest.raises(ToolError, match='Report'):
-                    asyncio.run(_run_middleware(NarrationMiddleware(), 'misc_submit_finding', args))
+            _, next_call = asyncio.run(_run_middleware(NarrationMiddleware(), 'misc_submit_finding', args))
+        assert next_call.await_count == 1
+        moves = [e for e in log._entries if e.get('type') == 'phase_transition']
+        if correction:
+            assert log._current_phase == 'Debrief' and not moves
+        else:
+            assert log._current_phase == 'Collect' and log._phase_stack[-2]['phase'] == 'Debrief'
+            assert moves[-1]['reason'] == 'debrief_follow_up'
+            assert moves[-1]['trigger'] == 'misc_submit_finding'
+
+    @pytest.mark.parametrize('tool', ['coverage_report', 'attribution_attribute_actors',
+                                      'misc_record_disposition', 'reason_synthesize'])
+    def test_debrief_own_tools_never_move_the_phase(self, tmp_path, tool):
+        from core.execution_log import ExecutionLog
+        from core.middleware import NarrationMiddleware
+        log = ExecutionLog()
+        log.configure('DEBRIEF-OWN', str(tmp_path / 'trace.json'), save_session=False)
+        log.record_dair_call('Analyze', '', True, 'Debrief', '', 'push', '')
+        with patch('core.execution_log.log', log):
+            _, next_call = asyncio.run(_run_middleware(NarrationMiddleware(), tool))
+        assert next_call.await_count == 1 and log._current_phase == 'Debrief'
+        assert not [e for e in log._entries if e.get('type') == 'phase_transition']
 
     def test_long_collect_batch_never_blocks(self, tmp_path):
         """Regression: a long lead-following batch in a collection phase must
@@ -98,7 +116,7 @@ class TestDairGateMiddleware:
         from core.middleware import NarrationMiddleware
         l = ExecutionLog()
         l.configure("MW-002c", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         for _ in range(30):
             l.record_tool_call("ez.mftecmd -f x", True, False, 0, 0)
             l.record_agent_message("filler")
@@ -111,7 +129,7 @@ class TestDairGateMiddleware:
         from core.middleware import NarrationMiddleware
         l = ExecutionLog()
         l.configure("MW-003", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         mw = NarrationMiddleware()
         with patch("core.execution_log.log", l):
             result, call_next = asyncio.run(
@@ -157,7 +175,7 @@ class TestUtcTimestamps:
         from core.execution_log import ExecutionLog
         l = ExecutionLog()
         l.configure("UTC-001", str(tmp_path / "trace.json"))
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         ts = l._entries[-1]["ts"]
         assert ts.endswith("+00:00")

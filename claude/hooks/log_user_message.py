@@ -98,15 +98,26 @@ def _process(trace_path: str, payload: dict) -> None:
     from log_narration import _next_shared_id
 
     cid = _next_shared_id(trace_path)
+    # The harness delivers its own text through this channel too (background-
+    # task notifications, system reminders, slash-command / `!` echoes). Keep
+    # it in the trace, but mark it: it is not something the operator said and
+    # must never satisfy an operator-decision or approval check.
+    harness = prompt.lstrip().lower().startswith((
+        "<task-notification", "<system-reminder", "<local-command", "<command-name",
+        "<command-message", "<bash-input", "<bash-stdout", "<bash-stderr",
+        "[system notification"))
     entry = {
         "call_id": cid,
         "type": "user_message",
         "ts": _utcnow(),
         "content": prompt[:_MAX_CONTENT],
-        "source": "claude_code_user_prompt",
-        "role": "user",
+        "source": ("claude_code_harness_notification" if harness
+                   else "claude_code_user_prompt"),
+        "role": "system" if harness else "user",
         "_source_uuid": source_uuid,
     }
+    if harness:
+        entry["operator"] = False
     if payload.get("session_id"):
         entry["_source_session_id"] = payload["session_id"]
 

@@ -285,6 +285,11 @@ groups:
   credential_weak: [yara, av, file_content, registry, timeline, hash_match]
   destruction_primary: [usn_journal, mft, event_logs_security, prefetch, userassist, amcache, registry, recycle_bin]
   destruction_weak: [file_content, lnk_files, timeline, jump_lists, shellbags, filesystem_listing]
+  # Initial access (the DAIR root-cause question): the delivery / entry record
+  # itself, the host-side trace that the entry was used, and weak pointers.
+  initial_access_primary: [mail_store, chat_store, network_capture, logon_session, terminalservices, device_install, event_logs_security, unix_auth_log, live_session, mobile_messaging, mobile_browser]
+  initial_access_corroborator: [prefetch, userassist, amcache, bam, mft, usn_journal, file_content, registry, lnk_files, jump_lists, srum, memory_process, timeline, usb_storage, scheduled_tasks, services, unix_shell_history, unix_syslog]
+  initial_access_weak: [file_content, registry, lnk_files, timeline, mft, usn_journal, yara, av, enrichment, filesystem_listing, shellbags]
 
 acts:
   execution:
@@ -331,6 +336,10 @@ acts:
     CONFIRMED: [[{group: destruction_primary, min: 2}]]
     LIKELY:    [[{group: destruction_primary, min: 1}]]
     SUSPECTED: [[{group: destruction_weak, min: 1}]]
+  initial_access:
+    CONFIRMED: [[{group: initial_access_primary, min: 1}, {group: initial_access_corroborator, min: 1}]]
+    LIKELY:    [[{group: initial_access_primary, min: 1}]]
+    SUSPECTED: [[{group: initial_access_weak, min: 1}]]
   delivery:
     CONFIRMED: [[{group: receipt, min: 1}, {group: transfer, min: 1}]]
     LIKELY:    [[{group: receipt, min: 1}]]

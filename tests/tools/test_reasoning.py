@@ -2,6 +2,7 @@
 import pytest
 from contextlib import contextmanager
 from unittest.mock import patch, MagicMock
+from tests.dair_helpers import dair_cycle
 
 
 _DIRECTIVES_JSON = (
@@ -280,7 +281,7 @@ def _seed_report_phase(tmp_path):
     l = ExecutionLog()
     l.configure("TEST", str(tmp_path / "trace.json"))
     l.record_dair_call(
-        current_phase="Report",
+        current_phase="Debrief",
         phase_rationale="Investigation complete",
         transition_recommended=False,
         next_phase="",
@@ -352,7 +353,7 @@ class TestSynthesizeGate:
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
         l.record_dair_call(
-            current_phase="Triage",
+            current_phase="Verify",
             phase_rationale="",
             transition_recommended=False,
             next_phase="",
@@ -363,8 +364,8 @@ class TestSynthesizeGate:
         with patch("core.execution_log.log", l):
             r = reason_synthesize("findings")
         assert r["success"] is False
-        assert "Report phase" in r["error"]
-        assert "Triage" in r["error"]
+        assert "Debrief phase" in r["error"]
+        assert "Verify" in r["error"]
 
     def test_synthesize_succeeds_in_report_phase(self, tmp_path):
         from tools.reasoning import reason_synthesize
@@ -383,8 +384,8 @@ class TestSynthesizeGate:
         l = ExecutionLog()
         l.configure("TEST", str(tmp_path / "trace.json"))
         # the phase is the server's record of transitions, not the model's echo
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
-        l.record_dair_call("Collect", "", True, "Report", "", "push", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Collect", "", True, "Debrief", "", "push", "")
         with patch("core.execution_log.log", l), \
              patch("httpx.post", return_value=_http_resp("ok\nBLOCKERS: []")), \
              patch("tools.reasoning.REASON_URL", "http://localhost:8000"), \
@@ -660,8 +661,7 @@ class TestReasonPreReportCheck:
         # K-1 phase coverage: these tests exercise the OTHER pre-report checks;
         # give the trace a transited Collect/Analyze history so the (separately
         # tested) phase_coverage blocker stays out of the way.
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l)
         return l
 
     def test_empty_trace_not_ready(self, tmp_path):
@@ -1513,7 +1513,7 @@ class TestReasonAuditFindings:
         from tools.reasoning import reason_audit_findings
         inst = ExecutionLog()
         inst.configure("AF-002", str(tmp_path / "trace.json"))
-        inst.record_dair_call("Triage", "", False, "", "", "stay", "")
+        inst.record_dair_call("Verify", "", False, "", "", "stay", "")
         inst.record_agent_message("ngentask.exe (PID 7092) is CS beacon")
         inst.record_agent_message("Rar.exe ran Sep 5 archiving data")
         with patch("core.execution_log.log", inst), _compat_ctx(_AUDIT_TWO_CANDIDATES):
@@ -1527,7 +1527,7 @@ class TestReasonAuditFindings:
         from tools.reasoning import reason_audit_findings
         inst = ExecutionLog()
         inst.configure("AF-003", str(tmp_path / "trace.json"))
-        inst.record_dair_call("Triage", "", False, "", "", "stay", "")
+        inst.record_dair_call("Verify", "", False, "", "", "stay", "")
         inst.record_agent_message("ngentask.exe is CS beacon")
         inst.record_finding("ngentask.exe is CS beacon (PID 7092)", "CONFIRMED",
                             "vol.netscan", linked_call_id=2)
@@ -1540,7 +1540,7 @@ class TestReasonAuditFindings:
         from tools.reasoning import reason_audit_findings
         inst = ExecutionLog()
         inst.configure("AF-004", str(tmp_path / "trace.json"))
-        inst.record_dair_call("Triage", "", False, "", "", "stay", "")
+        inst.record_dair_call("Verify", "", False, "", "", "stay", "")
         inst.record_agent_message("some narration")
         with patch("core.execution_log.log", inst), _compat_ctx(_AUDIT_EMPTY):
             reason_audit_findings()
@@ -1559,7 +1559,7 @@ class TestReasonAuditFindings:
         from tools.reasoning import reason_audit_findings
         inst = ExecutionLog()
         inst.configure("AF-005", str(tmp_path / "trace.json"))
-        inst.record_dair_call("Triage", "", False, "", "", "stay", "")
+        inst.record_dair_call("Verify", "", False, "", "", "stay", "")
         for i in range(50):
             inst.record_agent_message(f"narration {i}")
         with patch("core.execution_log.log", inst), _compat_ctx(_AUDIT_EMPTY):
@@ -1595,7 +1595,7 @@ class TestPreReportStructuralIntegrity:
         l = ExecutionLog()
         l.configure("TEST-STRUCT", str(tmp_path / "trace.json"))
         # pre_report_check runs in the server-recorded Report phase
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_plan", True, "plan", {})
         l.record_reason_call("reason_synthesize", True, "ok", {})
         l.record_reason_call("reason_hypothesize", True, "hyp", {})
@@ -1690,7 +1690,7 @@ class TestPreReportHypothesisLedger:
         l = ExecutionLog()
         l.configure("TEST-HYP", str(tmp_path / "trace.json"))
         # pre_report_check runs in the server-recorded Report phase
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_plan", True, "plan", {})
         l.record_reason_call("reason_synthesize", True, "ok", {})
         return l
@@ -1791,7 +1791,7 @@ class TestPreReportAttributionClosure:
         l = ExecutionLog()
         l.configure("TEST-CLOSURE", str(tmp_path / "trace.json"))
         # pre_report_check runs in the server-recorded Report phase
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_plan", True, "plan", {})
         l.record_reason_call("reason_synthesize", True, "ok", {})
         l.record_reason_call("reason_hypothesize", True, "hyp", {})
@@ -1855,7 +1855,7 @@ class TestPreReportAttributionClosure:
             current_phase="Analyze", phase_rationale="assess auth artifacts",
             transition_recommended=False, next_phase="", transition_rationale="",
             stack_action="stay", investigation_focus="Review authentication anomalies",
-            candidate_pivots=[{"kind": "principal", "value": value, "phase": "Triage", "cue": "forced"}])
+            candidate_pivots=[{"kind": "principal", "value": value, "phase": "Verify", "cue": "forced"}])
 
     def test_forced_candidate_pivot_principal_undispositioned_blocks(self, base_log):
         from tools.reasoning import reason_pre_report_check
@@ -1870,7 +1870,7 @@ class TestPreReportAttributionClosure:
     def test_focus_string_is_not_harvested(self, base_log):
         from tools.reasoning import reason_pre_report_check
         base_log.record_dair_call(
-            current_phase="Triage", phase_rationale="pivot", transition_recommended=False,
+            current_phase="Verify", phase_rationale="pivot", transition_recommended=False,
             next_phase="", transition_rationale="", stack_action="stay",
             investigation_focus="Establish who controls principal SVC_RDP")
         with patch("core.execution_log.log", base_log):
@@ -1959,7 +1959,7 @@ class TestPreReportHypothesisExhaustion:
         l = ExecutionLog()
         l.configure("TEST-EXHAUST", str(tmp_path / "trace.json"))
         # pre_report_check runs in the server-recorded Report phase
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         l.record_reason_call("reason_plan", True, "plan", {})
         l.record_reason_call("reason_synthesize", True, "ok", {})
         # J-3 relevance model: a principal only the REVIEWER listed is
@@ -2041,7 +2041,7 @@ class TestPreReportHypothesisExhaustion:
                                 claim=_normc(claim_kind="positive", category="logon_auth", act="logon",
                                              entities=["Guest"]))
         # a not-ready check returns the trace to Collect; DAIR brings it back
-        base_log.record_phase_transition("Report", "follow_up_done", trigger="test")
+        base_log.record_phase_transition("Debrief", "follow_up_done", trigger="test")
         with patch("core.execution_log.log", base_log):
             r = reason_pre_report_check()
         assert any("guest" in i for i in r["blocking_issues"])
@@ -2092,7 +2092,7 @@ class TestPreReportHypothesisExhaustion:
             cid = base_log.record_reason_call("reason_synthesize", True, "ok", {}, blockers=[])
             return {"success": True, "conclusion": "ok", "blockers": [], "_trudi_call_id": cid}
         monkeypatch.setattr(R, "_ask", fake)
-        base_log.record_dair_call("Report", "", False, "", "", "stay", "")
+        base_log.record_dair_call("Debrief", "", False, "", "", "stay", "")
         base_log.record_finding("account observed", "LIKELY", "ez.evtxecmd")
         with patch("core.execution_log.log", base_log):
             first = R.reason_synthesize("account observed")
@@ -2121,17 +2121,17 @@ class TestPreReportHypothesisExhaustion:
     def test_synthesize_accepts_the_report_push(self, base_log, monkeypatch):
         # G-13: DAIR's transition INTO Report is the Report entry.
         import tools.reasoning as R
-        base_log.record_dair_call("Triage", "", True, "Report", "done", "push", "")
+        base_log.record_dair_call("Verify", "", True, "Debrief", "done", "push", "")
         monkeypatch.setattr(R, "_ask", lambda *a, **k: {"success": True, "conclusion": "ok",
                                                       "blockers": ["F1 should be CONFIRMED"],
                                                       "_trudi_call_id": 0})
         with patch("core.execution_log.log", base_log):
             r = R.reason_synthesize("F1 …")
         assert r["success"] is True and r["blockers"] == [] and r["tier_blockers_demoted"]
-        base_log.record_phase_transition("Collect", "report_follow_up", trigger="test")
+        base_log.record_phase_transition("Collect", "debrief_follow_up", trigger="test")
         with patch("core.execution_log.log", base_log):
             r = R.reason_synthesize("F1 …")
-        assert r["success"] is False and "only callable in Report" in r["error"]
+        assert r["success"] is False and "only callable in the Debrief" in r["error"]
 
     # ── single-user-device follow-ups: no session logs in evidence ───────────
 
@@ -2167,7 +2167,7 @@ class TestPreReportHypothesisExhaustion:
             r = reason_pre_report_check()
         assert any("helpsvc" in i for i in r["blocking_issues"])        # park alone: still blocks
         base_log.record_disposition("source", "security_logon", "absent_from_evidence")
-        base_log.record_phase_transition("Report", "follow_up_done", trigger="test")
+        base_log.record_phase_transition("Debrief", "follow_up_done", trigger="test")
         with patch("core.execution_log.log", base_log):
             r = reason_pre_report_check()
         assert not any("helpsvc" in i for i in r["blocking_issues"])

@@ -31,7 +31,7 @@ def test_string_finding_ids_are_tracked_not_rejected(log):
 
 def test_dispositions_to_review(log):
     from tools._gates._disposition_review import dispositions_to_review
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     usb = log.record_tool_call("read.output --output /x/registry.csv", True, False, 0, 0,
                                stdout_excerpt="VID_03EB&PID_2422 HID Keyboard and MSC installed")
     shadow = log.record_tool_call("vshadowinfo img", True, False, 0, 0,
@@ -50,7 +50,7 @@ def test_replay_harness_runs_on_a_saved_trace(tmp_path):
     (case / "analysis").mkdir(parents=True)
     l = ExecutionLog()
     l.configure("RP", str(case / "analysis" / "RP_trace.json"), save_session=False)
-    l.record_dair_call("Triage", "", True, "Collect", "", "push", "",
+    l.record_dair_call("Verify", "", True, "Collect", "", "push", "",
                        directives={"priority_tools": [{"tool": "reason.hypothesize", "args": {}}]})
     l.record_disposition("challenge", "3:posted to share", "out_of_scope")
     env = dict(os.environ, PYTHONPATH=os.getcwd())

@@ -36,7 +36,7 @@ def case(tmp_path, monkeypatch):
     monkeypatch.setattr(M, "DEFAULT_TECHNIQUES_PATH", str(tech))
     log = ExecutionLog()
     log.configure("IOC", str(tmp_path / "trace.json"), save_session=False)
-    log.record_dair_call("Scan", "", False, "", "", "stay", "")
+    log.record_dair_call("Scope", "", False, "", "", "stay", "")
     return log
 
 
@@ -128,5 +128,6 @@ def test_open_coverage_warns_and_leads_dair_but_never_blocks(case):
     assert not any("ATT&CK coverage" in b for b in r["blocking_issues"])
     assert r["ioc_inventory"]["iocs"] and r["ioc_inventory"]["open"]
     with patch("core.execution_log.log", case):
-        assert "T1200 Hardware Additions / Process Creation" in _ioc_coverage_block("Scan")
-        assert _ioc_coverage_block("Collect") == ""
+        assert "T1200 Hardware Additions / Process Creation" in _ioc_coverage_block("Scope")
+        assert "T1200" in _ioc_coverage_block("Collect")
+        assert _ioc_coverage_block("Verify") == ""

@@ -5,12 +5,12 @@ import pytest
 from core.execution_log import ExecutionLog
 from tools._gates._claims import normalize_claim
 from tools._gates._scheduled_tasks import TASK_ENUM_RE, INJECTOR_PAYLOAD_RE, tasks_examined
+from tests.dair_helpers import dair_cycle
 
 
 def _log(tmp_path, name="N"):
     l = ExecutionLog(); l.configure(name, str(tmp_path / "t.json"), save_session=False)
-    for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-        l.record_dair_call(cur, "", True, nxt, "", "push", "")
+    dair_cycle(l)
     return l
 
 def _pre(l):
@@ -252,7 +252,7 @@ class TestA8CompetingRecipient:
 
     def _log_cq(self, tmp_path):
         l = ExecutionLog(); l.configure("A8", str(tmp_path / "t.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
+        for cur, nxt in (("Verify", "Collect"), ("Collect", "Analyze"), ("Analyze", "Debrief")):
             l.record_dair_call(cur, "", True, nxt, "", "push", "", case_question="who received it?")
         return l
 
@@ -293,10 +293,10 @@ class TestA7SynthesizeStructuralPreview:
         from unittest.mock import MagicMock
         l = ExecutionLog(); l.configure("A7", str(tmp_path / "t.json"), save_session=False)
         # DAIR prescribed a forensic tool that never ran, then reached Report
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "",
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "",
                            directives={"priority_tools": ["misc.usnparser_parse"]})
         l.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
-        l.record_dair_call("Analyze", "", True, "Report", "", "push", "")
+        l.record_dair_call("Analyze", "", True, "Debrief", "", "push", "")
         l.record_finding("acct x", "SUSPECTED", "t",
                          claim=normalize_claim(claim_kind="positive", category="other", act="presence"))
         resp = MagicMock(); resp.raise_for_status = MagicMock()
@@ -315,39 +315,41 @@ class TestA7SynthesizeStructuralPreview:
 
 class TestFix3PreReportPhaseReturn:
     """Fix 3: a failed pre_report_check boots DAIR out of Report back to Analyze
-    so the phase gate permits the remediation tools the blockers demand."""
+    so the phase gate permits the remediation tools the blockers demand.
+    Since 2026-11-11 the move is made by the middleware when evidence work
+    starts (a forensic tool, a new finding), not by the not-ready check."""
 
-    def test_failed_pre_report_returns_to_collect(self, tmp_path):
+    def test_failed_pre_report_stays_in_debrief_until_evidence_work_starts(self, tmp_path):
         l = ExecutionLog(); l.configure("F3", str(tmp_path / "t.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l)
         # a finding that will block pre_report (account_creation, no scheduled-task look)
         l.record_finding("acct x created", "SUSPECTED", "t",
                          claim=normalize_claim(claim_kind="positive", category="persistence",
                                                act="account_creation", principal="x"))
-        assert l._current_phase == "Report"
+        assert l._current_phase == "Debrief"
         from tools.reasoning import reason_pre_report_check
         l.record_reason_call("reason_synthesize", True, "ok", {})
         with patch("core.execution_log.log", l):
             r = reason_pre_report_check()
         assert r["ready_to_report"] is False
-        assert l._current_phase == "Collect"          # evidence work, above Report
-        assert l._phase_stack[-2]["phase"] == "Report"
+        # The check itself does not move the phase (2026-11-10: five not-ready
+        # checks flipped Debrief→Collect, one for a single disposition).
+        assert l._current_phase == "Debrief" and r["phase"] == "Debrief"
+        assert "server moves the phase to Collect" in r["next"]
         ent = [e for e in l._entries if e.get("tool") == "reason_pre_report_check"][-1]
-        assert ent["phase_returned_to"] == "Collect"
-        assert ent["dair_phase"] == "Report"          # the check itself ran in Report
+        assert "phase_returned_to" not in ent and ent["dair_phase"] == "Debrief"
+        assert not [e for e in l._entries if e.get("type") == "phase_transition"]
 
     def test_passed_pre_report_leaves_phase(self, tmp_path):
         l = ExecutionLog(); l.configure("F3b", str(tmp_path / "t.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l)
         from tools.reasoning import reason_pre_report_check
         l.record_reason_call("reason_synthesize", True, "ok", {})
         with patch("core.execution_log.log", l):
             r = reason_pre_report_check()
         # zero findings -> not ready anyway, but assert the mechanism only fires from Report
         # (here it will return to Analyze since not ready) — verify the field is set:
-        assert l._current_phase in ("Collect", "Report")
+        assert l._current_phase in ("Collect", "Debrief")
 
 
 class TestFix4BatchDispositions:

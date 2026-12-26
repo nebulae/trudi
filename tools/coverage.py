@@ -50,7 +50,7 @@ def _format_markdown(checked, found, skipped, gaps, summary) -> str:
         "",
         f"## Untouched gaps ({len(gaps)})",
         "TTPs in the MITRE table matching case-relevant tactics but never "
-        "checked. Consider sweeping these in a follow-up Scan phase.",
+        "checked. Consider sweeping these in another Scope pass.",
         _bullet(sorted(gaps)[:40]) + ("\n  - …" if len(gaps) > 40 else ""),
     ]
     return "\n".join(lines) + "\n"

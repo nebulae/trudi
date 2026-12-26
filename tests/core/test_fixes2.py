@@ -8,6 +8,7 @@ import pytest
 from core import iocs as I
 from core.execution_log import ExecutionLog
 from tests.core.test_iocs import case, _tool  # noqa: F401  (fixture)
+from tests.dair_helpers import dair_cycle
 
 
 @pytest.fixture
@@ -60,7 +61,7 @@ def test_consolehost_history_read_covers_command_execution():
 def test_absent_source_needs_evidence_and_new_reasons(log):
     import tools.misc as M
     from tools._gates import _dispositions as D
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     with patch("core.execution_log.log", log):
         r = M.record_disposition("source", "chat_messenger", "absent_from_evidence")
         assert r["success"] is False and r["missing"] == ["evidence_call_ids"]
@@ -83,10 +84,9 @@ def test_absent_source_needs_evidence_and_new_reasons(log):
 def test_report_tools_refuse_outside_report_phase(log):
     from tools.reasoning import reason_pre_report_check, reason_synthesize
     from tools.misc import write_final_report
-    for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze")):
-        log.record_dair_call(cur, "", True, nxt, "", "push", "")
+    dair_cycle(log, to="Analyze")
     # the model echoes Report; the recorded phase is still Analyze
-    log._entries[-1]["current_phase"] = "Report"
+    log._entries[-1]["current_phase"] = "Debrief"
     with patch("core.execution_log.log", log):
         r = reason_pre_report_check()
         assert r["gate"] == "report_phase_required" and r["ready_to_report"] is False
@@ -99,7 +99,7 @@ def test_report_tools_refuse_outside_report_phase(log):
 
 def test_malformed_reviews_do_not_count_as_reformulations(log):
     from tools import reasoning as R
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     for _ in range(3):
         log.record_reason_call("reason_evaluate_finding", False, "", {},
                                inputs={"user_message": "FINDING:\nvanko copied the files"},

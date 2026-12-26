@@ -59,7 +59,7 @@ class TestColdStartTriage:
         with patch("core.execution_log.log", _log(entries=[_HYP, _PLAN])):
             action, msg = M._nudge_decision("net_tcpdump_read")
         assert action == "block"
-        assert "dair.assess(" in msg and "Collect" in msg
+        assert "dair.assess(" in msg and "Verify" in msg
 
     def test_block_message_names_dair_required_gate(self):
         with patch("core.execution_log.log", _log(entries=[_PLAN])):
@@ -79,7 +79,7 @@ class TestColdStartTriage:
 
 
 class TestEngaged:
-    @pytest.mark.parametrize("phase", ["Triage", "Collect", "Analyze", "Scan"])
+    @pytest.mark.parametrize("phase", ["Verify", "Collect", "Analyze", "Scope"])
     def test_engaged_phases_allow_regardless_of_ritual_history(self, phase):
         with patch("core.execution_log.log",
                    _log(phase=phase, entries=[_HYP, _PLAN])):
@@ -127,13 +127,13 @@ class TestFindingNotice:
                    _log(phase="Analyze", entries=[_FINDING])):
             assert M._finding_nudge() == ""
 
-    @pytest.mark.parametrize("phase", ["", "Triage", "Collect", "Report"])
+    @pytest.mark.parametrize("phase", ["", "Verify", "Scope", "Collect", "Debrief"])
     def test_silent_outside_analyze_and_scan(self, phase):
         with patch("core.execution_log.log", _log(phase=phase, entries=[])):
             assert M._finding_nudge() == ""
 
     def test_time_throttled(self):
-        log = _log(phase="Scan", entries=[])
+        log = _log(phase="Recommend", entries=[])
         with patch("core.execution_log.log", log):
             assert M._finding_nudge() != ""
             assert M._finding_nudge() == ""          # within the interval

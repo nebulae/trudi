@@ -22,7 +22,10 @@ When a **TRUDI Pilot profile** is active in this session (launched via
 conversational rules OVERRIDE the autonomy directives here ("never ask
 questions", "run fully autonomously"). Every other rule — the evidence
 path, gates, typed claims, citability, reason checkpoints — applies
-unchanged in both modes.
+unchanged in both modes. The mode also decides who makes the two decisions
+DAIR gives to a decision-maker — the triage decision (`dair.verify`) and the
+loop-exit decision (`dair.exit_decision`): the operator in pilot mode (bound to
+their own recorded words), `unattended_default` in agent mode.
 
 ## Operator Preferences
 
@@ -51,18 +54,18 @@ unchanged in both modes.
 
 Every investigation has a case question (e.g. "who sent the harassing email?", "what was exfiltrated?"). It MUST:
 1. Be **declared typed**: `reason.plan(case_question="<one-sentence question>")` and `dair_assess(case_question=...)` (prose `CASE_QUESTION:` markers in `case_context` are no longer read).
-2. Be the `observation` of an **initial `reason.hypothesize(hypothesis_kind="case_question")` call**, run before `reason.plan` on first Triage entry. Returned hypotheses are the testable propositions for the investigation — capture each `hypothesis_id` and route findings back via `tested_hypothesis_id`.
+2. Be the `observation` of an **initial `reason.hypothesize(hypothesis_kind="case_question")` call**, run before `reason.plan` on first Verify entry. Returned hypotheses are the testable propositions for the investigation — capture each `hypothesis_id` and route findings back via `tested_hypothesis_id`.
 3. Be **answered by a typed finding**: the CONFIRMED/LIKELY finding that answers it passes `answers_case_question=True`. `reason.pre_report_check` refuses `ready_to_report` until one exists (wording is not matched).
 
-For pivot-host Triage entries, pass the case question to the pivot's `dair_assess(case_question=...)` so the gate still fires.
+For pivot-host Verify entries, pass the case question to the pivot's `dair_assess(case_question=...)` so the gate still fires.
 
 ---
 
 ## Distinct-Principal & Competing-Hypothesis Discipline (mandatory)
 
-The most expensive investigative failure is **single-actor lock-in**: committing to one working narrative at Triage and folding every later artifact onto it — never asking whether a *second* principal is present. Guard against it:
+The most expensive investigative failure is **single-actor lock-in**: committing to one working narrative at Verify and folding every later artifact onto it — never asking whether a *second* principal is present. Guard against it:
 
-1. **Competing hypotheses at Triage.** The initial `reason.hypothesize` on the case question MUST yield at least one hypothesis that is *not* the leading narrative — a genuinely different actor or mechanism, not an adversarial-defense strawman ("the suspect could claim account takeover"). Treat it as a live proposition and seek evidence that would confirm or kill it. Declare it: `reason.hypothesize(hypothesis_kind="distinct_principal", contested_principals=["<account>", ...])`. **Every principal you type in `contested_principals` is individually tracked** and must be driven to **CONFIRMED or REFUTED** before Report; a principal only the reviewer listed (`RESULT.hypotheses[].principals`) is mandatory when it is a forced DAIR candidate or matches the case roster (`misc.knowns_pattern_generate`), otherwise it is carried as report inventory with a warning — its controller established by a CONFIRMED/LIKELY finding with `principal=` + `session_binding_call_ids=`, or the alternative refuted by a finding with `tested_hypothesis_id=` + `resolves="refuted"` or `misc.record_disposition(target_kind="principal", target_id=<account>, reason="refuted"|"excluded", evidence_call_ids=[...])`. When the contested identity turns out to be the **same person/account as the prime subject** (an alias, the registered-owner string, the account they use), say so honestly with `reason="same_as"` (+ `evidence_call_ids`) — never a backwards `refuted`. A *parked* (`controller_unknown`) or *absorbed* alternative does not count for confirmation — with one grounded exception: `reason="evidence_unavailable"` is accepted as a **report caveat (warning, not blocker)** when a typed `source` disposition records that the logon/session sources are absent from the evidence (e.g. XP with auditing off, no Security/TerminalServices logs) — the report must then state that the binding rests on documentary artifacts, not a session. Role placeholders (`unknown`, `attacker`, `external actor`) are never contested principals. `reason.pre_report_check` blocks the report while a mandatory principal remains undispositioned. **Prose never counts** — "refuted"/"ruled out"/"controller unknown" in a description is not read. Pursuing only the highest-likelihood hypothesis and folding everything onto it is the single-actor lock-in this guards against.
+1. **Competing hypotheses at Verify.** The initial `reason.hypothesize` on the case question MUST yield at least one hypothesis that is *not* the leading narrative — a genuinely different actor or mechanism, not an adversarial-defense strawman ("the suspect could claim account takeover"). Treat it as a live proposition and seek evidence that would confirm or kill it. Declare it: `reason.hypothesize(hypothesis_kind="distinct_principal", contested_principals=["<account>", ...])`. **Every principal you type in `contested_principals` is individually tracked** and must be driven to **CONFIRMED or REFUTED** before Debrief; a principal only the reviewer listed (`RESULT.hypotheses[].principals`) is mandatory when it is a forced DAIR candidate or matches the case roster (`misc.knowns_pattern_generate`), otherwise it is carried as report inventory with a warning — its controller established by a CONFIRMED/LIKELY finding with `principal=` + `session_binding_call_ids=`, or the alternative refuted by a finding with `tested_hypothesis_id=` + `resolves="refuted"` or `misc.record_disposition(target_kind="principal", target_id=<account>, reason="refuted"|"excluded", evidence_call_ids=[...])`. When the contested identity turns out to be the **same person/account as the prime subject** (an alias, the registered-owner string, the account they use), say so honestly with `reason="same_as"` (+ `evidence_call_ids`) — never a backwards `refuted`. A *parked* (`controller_unknown`) or *absorbed* alternative does not count for confirmation — with one grounded exception: `reason="evidence_unavailable"` is accepted as a **report caveat (warning, not blocker)** when a typed `source` disposition records that the logon/session sources are absent from the evidence (e.g. XP with auditing off, no Security/TerminalServices logs) — the report must then state that the binding rests on documentary artifacts, not a session. Role placeholders (`unknown`, `attacker`, `external actor`) are never contested principals. `reason.pre_report_check` blocks the report while a mandatory principal remains undispositioned. **Prose never counts** — "refuted"/"ruled out"/"controller unknown" in a description is not read. Pursuing only the highest-likelihood hypothesis and folding everything onto it is the single-actor lock-in this guards against.
 2. **A new account/identity is a separate principal until proven otherwise.** Whenever a **newly-created or previously-unseen** account, SID, login, or identity surfaces in **any** phase — especially a privileged one, one created via removable media, or one with no preceding interactive session by a known user — you MUST:
    - run `reason.hypothesize` framing it as a *separate principal* ("who controls account X, and how did they authenticate?"), and
    - establish its controller from an **authentication/session artifact** (logon event by type + source address) **before** attributing any of its actions to anyone already in the case.
@@ -74,7 +77,7 @@ The most expensive investigative failure is **single-actor lock-in**: committing
 
 ## Knowns-Driven IOC Hunting (mandatory when a reference set exists)
 
-When `case_context` includes any enumerable reference set — suspect list, user roster, asset inventory, known-good baseline, known-bad hash list, allowlist of domains/IPs — **invert the search direction**: derive query terms FROM the knowns and hunt for them in the first Triage batch, before generic enumeration.
+When `case_context` includes any enumerable reference set — suspect list, user roster, asset inventory, known-good baseline, known-bad hash list, allowlist of domains/IPs — **invert the search direction**: derive query terms FROM the knowns and hunt for them in the first Scope batch (the first sweep of the loop), before generic enumeration.
 
 Use `misc.knowns_pattern_generate(reference_set=[...], derivation_type=<type>)`:
 
@@ -86,7 +89,7 @@ Use `misc.knowns_pattern_generate(reference_set=[...], derivation_type=<type>)`:
 | `domain` | Allowlist/denylist domain lists | exact + apex match marker |
 | `exact` | Anything else | passes through unchanged |
 
-Run the returned `ngrep_pattern` against evidence (`net.ngrep_search`, `strings.grep`, `yara.scan_strings`) before broad enumeration. The first batch must include a knowns-IOC hunt when knowns exist.
+Run the returned `ngrep_pattern` against evidence (`net.ngrep_search`, `strings.grep`, `yara.scan_strings`) before broad enumeration. The first Scope batch must include a knowns-IOC hunt when knowns exist (`misc.knowns_pattern_generate` itself may run in Verify).
 
 ---
 
@@ -137,8 +140,9 @@ Intent: prevent rumination spirals where the agent defends a finding via wording
 
 ## Attack-Lifecycle Coverage (the investigation's goals)
 
-A forensic investigation must try to establish — or rule out — the five phases of the cyber attack lifecycle; these are the goals that should drive collection and analysis:
+A forensic investigation must try to establish — or rule out — the phases of the cyber attack lifecycle — initial access (the DAIR root-cause question) and the five that follow; these are the goals that should drive collection and analysis:
 
+0. **Initial Access (root cause)** — mail stores (phishing / attachment delivery), browser history / downloads / Zone.Identifier, inbound logons by type + source (4624/4625, TerminalServices, sshd), `setupapi.dev.log` device ingress, exposed-service logs. Unlike the others this one is **required**: answered by an `initial_access` finding or settled with a `root_cause` disposition before Debrief.
 1. **Persistence** — scheduled tasks (`\System32\Tasks`, TaskScheduler 106/200/201), Run/RunOnce keys, services (7045), Startup folder, WMI subscriptions.
 2. **Privilege Escalation** — 4672 special privileges, 4728/4732 privileged-group additions, process masquerading (unusual parent), UAC/token elevation.
 3. **Lateral Movement** — 4624/4625 by logon type (network 3 / RDP 10), PsExec (4697/7045 PSEXESVC), WinRM/PS-remoting (4104), TerminalServices 21/22/25, share access (5140).
@@ -206,7 +210,7 @@ All forensic execution goes through MCP tools.
 | `reason.*` | Adversarial review (swappable via REASON_BACKEND) | plan, hypothesize, evaluate_finding, **confidence_score**, cite_check, synthesize, pre_report_check |
 | `correlate.*` | Cross-tool correlation | **process_to_file**, **network_to_process**, **mitre_map**, **mitre_validate** |
 | `accuracy.*` | Ground-truth comparison | accuracy_compare, accuracy_export_report (precision, recall, F1, negative-coverage) |
-| `dair.*` | DAIR phase director (separate backend via DAIR_BACKEND) | dair_assess — call after every tool batch |
+| `dair.*` | DAIR waypoint director (separate backend via DAIR_BACKEND) | **dair_assess** — call after every tool batch; **dair_verify** (the Verify & Triage verdict — leaves the gate); **dair_exit_decision** (the loop-exit decision); **dair_scope_status** (computed scope ledger: indicators, systems, timeline, gaps, loop status) |
 | `af.*` | Anti-forensics detection | **timestomp_drift** (after ez.mftecmd), **event_log_clear** (after ez.evtxecmd), **sysmon_evasion** (after ez.recmd SYSTEM), **usn_gaps** (after misc.usnparser_parse), **prefetch_deletion** (after ez.pecmd / amcacheparser) — run automatically when the input artifact exists |
 | `live.*` | Live endpoint analysis (Linux/SSH, read-only) | live_processes, live_network_connections, live_persistence_audit, live_yara_scan, live_open_files, live_read_file, live_event_log_tail |
 | `velo.*` | Velociraptor API surface (read-only WRT evidence) | list_clients, client_info, collect_artifact, wait_for_flow, get_collection_results, get_client_event_table, update_client_event_table, upload_artifact_yaml, query |
@@ -234,63 +238,118 @@ use this subsystem. **Full detail: `docs/live-monitoring.md`.**
 
 ## DAIR Phase Director (dair.*)
 
-DAIR is a **recursive state machine**, not a checklist. Outside the gated
-live-monitoring `respond.*` namespace, TRUDI is read-only: static-case Improve
-& Response actions are never executed — only recommended in the final report.
-Investigation begins with a confirmed positive detection in hand.
+TRUDI follows the **Dynamic Approach to Incident Response** (DAIR — Joshua Wright, SANS, *Dynamic Incident Response*), run as a **read-only forensic examination**:
 
-| Phase | Role | reason.* | Recursive? |
-|-------|------|-----------|------------|
-| Triage | Confirm initial IOCs, challenge hallucinations (file existence, registry keys, processes, network). Produce plan. | `reason.plan` at phase entry | Yes — new questions can be entered when relevant |
-| Collect | Gather raw artifacts per plan — ez.*, vol.*, tsk.*, strings.* | `reason.plan` directives prioritize | No — advance when plan satisfied |
-| Analyze | Reason about artifacts — processes, network, persistence, TTPs | `reason.hypothesize` per suspicious artifact | Yes — evidence it still needs is a push to Collect |
-| Scan | **Scoping** — pursue each new IOC to depth, in TWO senses: (i) other hosts / network propagation (yara.*, net.*, enrich.*) AND (ii) DEEPER investigation of the SAME host driven by a newly-discovered IOC (a covert account's $Recycle.Bin/Desktop/LNKs/autoruns, a flagged injector-payload task's payload + author, an unexpected inbound logon source). A new IOC is followed, not ticked and passed. | — | Candidate pivots + flagged IOCs are scoping leads; each driven to a finding or typed disposition before Report (open ones surface as a pre_report warning) |
-| Report | Synthesize timeline; emit Improve & Response recs | `reason.synthesize` + `reason.pre_report_check` | Yes — blockers return to Collect/Analyze/Scan |
+```
+DAIR:   Prepare → Detect → Verify & Triage → [ Scope → Contain → Eradicate → Recover ]* → Debrief
+TRUDI:                     Verify          → [ Scope → Collect → Analyze   → Recommend ]* → Debrief
+```
 
-**Loop anatomy:** DAIR is recursive, not linear. Any phase can discover an evidence gap; when it is material to the case question, push **Collect**, gather it, and pop back (new reasoning over collected artifacts is Analyze). A forensic tool called in Report moves the investigation to Collect automatically, and a not-ready `reason.pre_report_check` does the same; pop back to Report when done. **Triage** is re-entered only when what would be triaged is new — another host/image/capture enters scope, the case question changes (or a separate incident emerges), or the opening premise is refuted — and DAIR must give that `triage_reason`; otherwise the server redirects the push to Collect. A new account or identity on the same host is Analyze/Scan work. Report is not a wording exercise: if `reason.synthesize` or `reason.pre_report_check` reports blockers, go back to evidence work before trying to report again.
+The investigation starts with a detection in hand (Prepare and Detect are the organisation's standing work). The bracketed **response actions loop** is iterative: it repeats until a pass surfaces no new evidence of compromise. Phase names are exactly `Verify`, `Scope`, `Collect`, `Analyze`, `Recommend`, `Debrief`.
 
-**Candidate pivot handling (typed).** When top-of-stack is `Scan`/`Analyze`/`Collect`, DECLARE what the batch surfaced — `dair_assess(observed_hosts=["10.0.4.6", "\\\\HOST\\share", "wkstn-15"], observed_principals=[{"name": "svc_x", "cue": "created", "call_ids": [<cid>]}])` — and `dair_assess` diffs them against what the trace already knows (prior declarations, findings' `principal`/`entities`, the identity registry) and returns the new ones in `candidate_pivots` with `{kind, value, phase, cue, call_ids}`. Nothing is read out of `tool_results_summary` prose. Candidate pivots are leads, not control flow. Do not mutate `phase_stack` or start a Triage solely because a candidate exists. Investigate a candidate when it is relevant to the case question, and record either a finding or a typed disposition (`misc.record_disposition(target_kind="host"|"principal", ...)`).
+**Why the loop's stages are not called Contain / Eradicate / Recover.** Nothing is ever contained, eradicated or recovered on a static case, and a stage called "Eradicate" on a forensic examination reads as if evidence were being changed. So each stage is named for what is actually done: **Collect** is the evidence half of DAIR's Contain, **Analyze** is the investigation half of DAIR's Eradicate, and **Recommend** is DAIR's Recover delivered as advice. Use these names in narration, findings and the report. Older traces that say Contain / Eradicate / Recover (or Triage / Scan / Report) are read as the same stages.
+
+**Read-only is absolute on a static case.** Everything DAIR would have a responder *do* to a system (isolate, disable, kill, delete, rotate, restore) is recorded only as a typed recommendation (`misc.record_recommendation`) and rendered in the report as "Response recommendations (not performed)". Outside the gated live-monitoring `respond.*` namespace nothing acts on a system or modifies evidence.
+
+| Stage | What you do | reason.* | How it is left |
+|-------|-------------|----------|----------------|
+| **Verify** (Verify & Triage) | A **gate, kept light**. Verify: is the detection a real incident? A handful of *targeted* lookups on the load-bearing claims (one file or directory, one hive, named event ids in a window, a query over something already parsed, an enrichment). **No whole-artifact extractors here** — a full `$MFT` parse, a whole event log, all of Prefetch, mail/chat exports, deleted-record recovery and device inventories are Collect's work, after the verdict. Verify does not have to prove the reported events as stated: it decides whether there is enough of a real incident to justify the effort. Triage: classify the risk (low / medium / high / critical). | `reason.hypothesize` on the case question, then `reason.plan`, at entry | **Only by `dair.verify`** — `continue` (→ Scope, pass 1), `stop` (→ Debrief close-out), `defer` (stay; say what is missing). A push without a recorded verdict is refused (`verdict_required`). A forensic tool outside the Verify work order draws an advisory `verify_notice`. |
+| **Scope** | **First activity of every pass**: breadth — *where* the incident reaches, not what happened. A short work order of **inventory, searches and listings**: keep the IOC inventory current (`misc.record_ioc`); **sweep every recorded indicator across ALL the evidence** (every image / capture / memory image / host / user profile); the knowns-driven hunt; progressive scoping (critical assets → lateral expansion → wider sweep); note the earliest evidence the sweep turned up; record visibility gaps as typed dispositions. The output is a list of what is in scope — Collect's work order. **Do not investigate in Scope**: parsing an artifact family is Collect, working out what an indicator means is Analyze. | `reason.plan` directives (pass 1) | To Collect as soon as the sweep has named what to collect (always in pass 1, and whenever a lead is open); a later pass whose sweep surfaced nothing new and left no lead open goes straight to Recommend |
+| **Collect** | **Collect and preserve** the evidence, most volatile first (memory → event logs → registry / filesystem artifacts → captures) — ez.*, vol.*, tsk.*, strings.*. Collect ALL instances of each category. | `reason.plan` directives prioritize | To Analyze when every planned category is fully collected |
+| **Analyze** | Investigate what was collected until these are answered — what happened, **how did they get in (root cause)**, where else might they be, what would have to be removed so they cannot return. **Follow every indicator to depth here** (a covert account's $Recycle.Bin/Desktop/LNKs/autoruns, a flagged injector-payload task's payload + author, an unexpected inbound logon source) and drive every scoping lead to a finding or a typed disposition. | `reason.hypothesize` per suspicious artifact; `reason.hypothesize(mode="absence")` before leaving | To **Scope** (another pass) when the pass surfaced a new indicator or scope growth; otherwise to Recommend. An open scoping lead is asked for once (`scoping_leads_outstanding`), then carried as a residual risk. |
+| **Recommend** | The response recommendations: for every scoped item that calls for a response, `misc.record_recommendation(action_kind="contain"|"eradicate"|"recover", target=…, action=…, finding_call_ids=[…])`. Each must cite a CONFIRMED / LIKELY finding. Nothing is performed. | — | To Debrief |
+| **Debrief** | Closure and learning: `coverage.report`, `attribution.attribute_actors`, `reason.synthesize`, `reason.pre_report_check`, the report. The server appends the DAIR record, the recommendations and the improvement plan. | `reason.synthesize` + `reason.pre_report_check` | Stays in Debrief for blockers a disposition, a correction or a re-synthesis settles; evidence work moves it to Collect (see below) |
+
+### The Verify & Triage gate — `dair.verify`
+
+```
+dair.verify(verdict="continue"|"stop"|"defer", premise="<the detection: what, by what, when>",
+            rationale="<what confirmed or ruled out compromise>",
+            risk="low"|"medium"|"high"|"critical",            # required for continue
+            evidence_call_ids=[<verifying tool calls>],        # required for continue / stop
+            classification="false_positive"|"authorized_activity"|"duplicate"|"other",  # stop
+            window={"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"},                         # stop
+            missing="<what information is needed>",            # defer
+            operator_text="<the operator's words>")            # pilot mode
+```
+
+- `continue`/`stop` are refused while a verification challenge from the latest `dair_assess` is open (`verification_open_challenges`): run its `challenge_method`, or settle it with `misc.record_disposition(target_kind="challenge"|"tool", …)`.
+- `stop` is a complete outcome, not a failure: the verdict record documents what triggered the alert, what ruled out compromise, the window and the classification. It answers the case question; no loop, root cause or exit decision is required. Synthesize, pre-report check, write the close-out report.
+- `defer` is honest when the evidence cannot decide. Nothing enters the loop.
+- **Who decides triage:** in pilot mode the operator — present the verification and your risk recommendation, ask, and pass their words as `operator_text` (it must match an operator message the harness recorded; you cannot write one). Unattended, omit it: the decision is stamped `decided_by="unattended_default"` and the report says no person signed it.
+
+### The response actions loop
+
+- **A pass starts each time the phase enters Scope.** Scope comes first in every pass.
+- **Iteration triggers are computed, not argued.** A malicious / suspicious IOC (`misc.record_ioc`) or a declared candidate (host, forced principal) first recorded *after* a pass's Scope has never been swept across the evidence. While one exists, the server sends any move to Recommend or Debrief back to Scope (`server_override: loop_iteration_trigger`) and `reason.pre_report_check` blocks. So: record indicators when they surface, and expect another pass — that is the model working, not a failure.
+- **Order inside the loop follows the incident**, not a fixed sequence: a single missing artifact from Analyze, Recommend or Debrief is a push to Collect (pop back when done).
+- **Debrief is left only when evidence work starts.** A not-ready `reason.pre_report_check` does **not** move the phase: settle what a typed disposition, a finding correction (`supersedes=`) or a re-synthesis can settle right there in Debrief. When a blocker needs evidence, just run the forensic tool or record the new finding — the server moves the phase to Collect at that moment (`phase_transition`, reason `debrief_follow_up`) and tells you; then call `dair_assess` again with the results and follow its guidance back to Debrief. A new indicator recorded during that work is an iteration trigger.
+- **Pass cap:** `TRUDI_DAIR_MAX_PASSES` (default 5). At the cap an unscoped item no longer forces a pass — it becomes a residual risk on the exit decision.
+- **Verify is re-entered** only when what would be verified is new — another host/image/capture enters scope, the case question changes (or a separate incident emerges), or the opening premise is refuted — and DAIR must give that `triage_reason`; otherwise the server redirects the push to Collect. A new account or identity on the same host is Scope/Analyze work.
+- `dair.scope_status()` returns the computed scope ledger (indicators, systems, timeline, visibility gaps, loop status, response plan, root cause) — use it to plan a Scope pass.
+
+### Root cause — required before Debrief
+
+"How did they get in?" must be **answered** by a finding typed `category="initial_access"` (a device vector: `category="device_initial_access"`) or `act="initial_access"`, or **settled** typed: `misc.record_disposition(target_kind="root_cause", target_id="initial_access", reason="inapplicable"|"evidence_unavailable"|"undetermined"|"out_of_scope")` — e.g. an insider who used their own access, or an image that cannot show it. Prose never counts. `reason.pre_report_check` blocks until one exists.
+
+### Leaving the loop — the exit decision
+
+Leaving the loop is a recorded, attributed decision with the residual risks accepted. The technical indicators and residual risks are **computed** from the trace (unscoped items, open scoping leads, parked dispositions, root-cause and response-plan status).
+
+- **Unattended (agent mode):** nothing to call — `dair_assess` records the exit as `unattended_default` when it advances to Debrief. It cannot accept an unscoped indicator below the pass cap.
+- **Pilot mode:** Debrief is refused (`exit_decision_required`) until the operator decides. Show them `dair.scope_status()`, ask, then `dair.exit_decision(rationale=…, operator_text="<their words>")`. An operator may accept an unscoped indicator as a residual risk.
+
+### Server-side refusals you will meet
+
+- `verdict_required` / `verify_open_challenges` — a move out of Verify without the recorded verdict.
+- `debrief_refused_zero_findings` — Debrief while the trace holds no findings; `misc.record_finding` is put at the head of the work order.
+- `debrief_refused_phase_coverage` — Debrief before one full pass: the trace's own dair history must show **Scope, Collect and Analyze** were entered (and **Recommend** when a malicious IOC is recorded). `reason.pre_report_check` blocks on the same trace-derived computation.
+- `loop_iteration_trigger` — see above.
+- `exit_decision_required` — pilot mode, see above.
+- `work_order_incomplete` — a phase is left only when the tools prescribed in it were run or dispositioned.
+
+**Candidate pivot handling (typed).** In the loop's phases, DECLARE what the batch surfaced — `dair_assess(observed_hosts=["10.0.4.6", "\\\\HOST\\share", "wkstn-15"], observed_principals=[{"name": "svc_x", "cue": "created", "call_ids": [<cid>]}])` — and `dair_assess` diffs them against what the trace already knows (prior declarations, findings' `principal`/`entities`, the identity registry) and returns the new ones in `candidate_pivots` with `{kind, value, phase, cue, call_ids}`. Nothing is read out of `tool_results_summary` prose. Candidate pivots are scoping leads, not control flow by themselves: investigate each and record either a finding or a typed disposition (`misc.record_disposition(target_kind="host"|"principal", ...)`). One declared after a pass's Scope is an iteration trigger.
 - **Host** — IPv4, UNC `\\\\HOST\\share`, or a hostname (validated by shape; malformed values come back in `typed_input_errors`).
-- **Principal** — cue `created` or `interactive_logon` ⇒ **forced** (must be dispositioned before Report); `network_logon` / `correspondent` / `other` ⇒ appearance. Built-in accounts (`Administrator`/`Guest`/`SYSTEM`/…) and already-known principals do not re-pivot. This is the structural backstop for the Distinct-Principal Discipline above.
-
-**Report is refused server-side while the trace holds zero findings** (`server_override: report_refused_zero_findings`, `misc.record_finding` put at the head of the work order) — record findings from a collection phase, then re-assess. **Report is also refused until the full DAIR cycle has run** (`server_override: report_refused_phase_coverage`): the trace's own dair history must show Collect AND Analyze were entered (Scan too when host candidate pivots exist) — a Triage→Report shortcut skips the systematic enumeration the phases exist for, and `reason.pre_report_check` blocks on the same trace-derived computation.
+- **Principal** — cue `created` or `interactive_logon` ⇒ **forced** (must be dispositioned before Debrief); `network_logon` / `correspondent` / `other` ⇒ appearance. Built-in accounts (`Administrator`/`Guest`/`SYSTEM`/…) and already-known principals do not re-pivot. This is the structural backstop for the Distinct-Principal Discipline above.
 
 **Context-break resumption:** If anything interrupts the investigation (context window, tool timeout, session restart, **MCP disconnect/reconnect**), the first action on resumption is `dair_assess` with the last-known phase stack — before any tool batch. If `dair_assess` is down, wait for the server. Pass `tool_results_summary="Resuming after interruption — re-establishing phase state."` and the accumulated `case_context`.
 
-**Phase stack:** the server owns phase state — DAIR is shown the recorded stack, and the model's echo of `current_phase` never moves it (only push/pop and recorded server transitions do). Passing your `phase_stack` is still useful context; it is authoritative only before the first `dair_assess`. JSON list of `{phase, entry_reason, depth}` (newest last). `stack_action`:
-- `"push"` → append `{phase: next_phase, entry_reason: transition_rationale, depth: len(stack)}`
+**Phase stack:** the server owns phase state — DAIR is shown the recorded stack, and the model's echo of `current_phase` never moves it (only push/pop, `dair.verify` and recorded server transitions do). Passing your `phase_stack` is still useful context; it is authoritative only before the first `dair_assess`. JSON list of `{phase, entry_reason, depth}` (newest last). `stack_action`:
+- `"push"` → append `{phase: next_phase, entry_reason: transition_rationale, depth: len(stack)}` (a push to Scope starts a new pass)
 - `"pop"` → remove the top entry; resume the phase beneath
 - `"stay"` → no change
+
+Every `dair_assess` result carries the server's typed view: `phase`, `loop` (pass, unscoped items, open scoping leads, exit decision), `verification`, `response_plan`, `root_cause`. Plan from it.
 
 **DAIR-DRIVEN EXECUTION LOOP — DAIR prescribes; Claude executes.** Every tool batch is a direct execution of `directives.priority_tools` from the preceding `dair_assess`. Run the work order first and completely; do not substitute your own agenda for it.
 
 1. Call `dair_assess` → receive `directives.priority_tools` and `directives.curiosity_budget`
 2. Execute the `priority_tools`, in order. Parallelize where independent (different hosts/artifacts). No additions to the *work order*.
-3. **Curiosity probes (only after the work order is done).** If `directives.curiosity_budget` > 0, you MAY run up to that many read-only exploratory calls of your own choosing — to chase a hunch about a less-obvious artifact the work order didn't name (a second SID's `$Recycle.Bin`, an untouched comms store, `setupapi.dev.log`, a weaker-but-unchecked exfil channel). For each: run the read-only tool, then call `misc.record_curiosity_probe(rationale=…, seeded_by=<absence-hypothesis_id, if any>, input_call_ids=[…])` — it enforces the budget and logs *why* you looked. A probe is **not** a finding and carries no weight alone; to turn one that paid off into evidence, feed its `call_id` into `reason.hypothesize` / `record_finding` via `input_call_ids`, where the normal gates apply. This widens coverage without loosening a single gate. Budget 0 (e.g. Report) ⇒ no probes.
+3. **Curiosity probes (only after the work order is done).** If `directives.curiosity_budget` > 0, you MAY run up to that many read-only exploratory calls of your own choosing — to chase a hunch about a less-obvious artifact the work order didn't name (a second SID's `$Recycle.Bin`, an untouched comms store, `setupapi.dev.log`, a weaker-but-unchecked exfil channel). For each: run the read-only tool, then call `misc.record_curiosity_probe(rationale=…, seeded_by=<absence-hypothesis_id, if any>, input_call_ids=[…])` — it enforces the budget and logs *why* you looked. A probe is **not** a finding and carries no weight alone; to turn one that paid off into evidence, feed its `call_id` into `reason.hypothesize` / `record_finding` via `input_call_ids`, where the normal gates apply. This widens coverage without loosening a single gate. Budget 0 (Recommend / Debrief) ⇒ no probes.
 4. Summarize (3–5 sentences) → call `dair_assess` with `tool_results_summary` (note any probe results)
 5. Receive next `priority_tools` or transition → step 2
 
-One iteration = one `dair_assess` → tool batch (+ optional probes) → `dair_assess` with results. Investigation ends only when DAIR returns `next_phase: "Report"`.
+One iteration = one `dair_assess` → tool batch (+ optional probes) → `dair_assess` with results. Investigation ends only when the server-recorded phase is `Debrief` and the report is written.
 
 Pass to every `dair_assess`:
 - `tool_results_summary` — what the last batch found (use `"Investigation starting — no tools run yet"` on first call)
 - `phase_stack` — current JSON stack (`"[]"` on first call)
 - `case_context` — case ID, threat actor, confirmed IOCs so far
 
-**Phase transitions** (on `transition_recommended: true` or `verification_satisfied: true`):
-- → `Triage` (initial or new pivot): call `reason.plan` before executing `priority_tools`. Check `verification_challenges` for `verified: null` — their `challenge_method` tools appear in `priority_tools`. Call `reason.hypothesize` if any challenge resolves `verified: false`.
+**Phase transitions:**
+- → `Verify` (initial or new pivot): call `reason.plan` before executing `priority_tools`. Check `verification_challenges` for `verified: null` — their `challenge_method` tools appear in `priority_tools`. Call `reason.hypothesize` if any challenge resolves `verified: false`. When verification is done, record the verdict with `dair.verify`.
+- → `Scope`: record the indicators known so far (`misc.record_ioc`), run the knowns-driven hunt in the first Scope batch, execute `priority_tools` (yara.*, strings.*, net.*, read.*, enrich.*).
 - → `Collect`: execute `priority_tools`; `reason.plan` directives inform order.
-- → `Analyze`: execute `priority_tools`; call `reason.hypothesize` per suspicious artifact.
-- → `Scan`: execute `priority_tools` (yara.*, net.*, enrich.*).
+- → `Analyze`: execute `priority_tools`; call `reason.hypothesize` per suspicious artifact; establish or settle the root cause.
+- → `Recommend`: record the recommendations (`misc.record_recommendation`). Never perform one.
 - → `pop`: sub-phase resolved — resume parent work order.
-- → `Report`: call `reason.synthesize`, then `reason.pre_report_check`, then write the report. Include `recommended_actions` as advisory. **Never perform Improve & Response.**
+- → `Debrief`: call `reason.synthesize`, then `reason.pre_report_check`, then write the report. DAIR's `recommended_actions` here are lessons learned (improvements for Prepare / Detect), rendered in the improvement plan.
 
 Log each phase transition with `_note` on the first tool call of the new batch.
 
-**Triage max-pass cap:** Track consecutive `dair_assess` responses of `phase=Triage, stack_action=stay` (reset on `transition_recommended=True` or `verification_satisfied=True`). At count 3 the cap MAY fire — **only if the third response carries no `verification_challenges` with `verified: null`**. A challenge whose `challenge_method` **already ran successfully** anywhere in the trace is verified server-side by that run (`verified: true`, `verified_basis="prior_run"`, `verified_by_call_id`) — do not waive such challenges. While a concrete challenge is open you must run its `challenge_method` tool (it is in `priority_tools`) — or settle it typed: `misc.record_disposition(target_kind="tool", target_id="<method>", reason="inapplicable"|"absent_from_evidence")` (prose "inapplicable" is not read) — and call `dair_assess` again; the cap is never a way past a verification the backend asked for. Server-enforced: `misc.record_self_correction(trigger="dair_max_pass_cap")` is refused (gate `max_pass_cap`) while an open challenge exists, and `reason.pre_report_check` **blocks** on any challenge that was never run. When the cap legitimately fires:
-- Log: "DAIR Triage max-pass cap (3) reached — forcing transition to Collect" via `record_self_correction(trigger="dair_max_pass_cap")`
-- Push `{phase: "Collect", entry_reason: "max-pass cap", depth: N}` manually
-- Skip `dair_assess` for the **very next batch only**. Resume normally after.
+**Verify max-pass cap:** Track consecutive `dair_assess` responses of `phase=Verify, stack_action=stay`. At count 3 the cap MAY fire — **only if the third response carries no `verification_challenges` with `verified: null`**. A challenge whose `challenge_method` **already ran successfully** anywhere in the trace is verified server-side by that run (`verified: true`, `verified_basis="prior_run"`, `verified_by_call_id`) — do not waive such challenges. While a concrete challenge is open you must run its `challenge_method` tool (it is in `priority_tools`) — or settle it typed: `misc.record_disposition(target_kind="tool", target_id="<method>", reason="inapplicable"|"absent_from_evidence")` (prose "inapplicable" is not read) — and call `dair_assess` again; the cap is never a way past a verification the backend asked for. Server-enforced: `misc.record_self_correction(trigger="dair_max_pass_cap")` is refused (gate `max_pass_cap`) while an open challenge exists, and `reason.pre_report_check` **blocks** on any challenge that was never run. When the cap legitimately fires:
+- Log: "DAIR Verify max-pass cap (3) reached — recording the verdict" via `record_self_correction(trigger="dair_max_pass_cap")`
+- Record the verdict the evidence supports with `dair.verify` (`defer` if it cannot decide). The verdict, not a manual push, leaves the gate.
 
 ---
 
@@ -300,15 +359,15 @@ The adversarial reviewer runs on a local or Claude reasoning model. Calls below 
 
 ### Mandatory triggers
 
-**`reason.hypothesize` on the case question** — at the very start of initial Triage, BEFORE `reason.plan`. Pass `observation`=case question, `evidence`=evidence summary, `context`=full case context. Returned hypotheses are the testable propositions; capture each `hypothesis_id`, route findings via `tested_hypothesis_id`. Run again per material pivot question. Its `priority_tools` carry the **discriminators resolving the top two competing hypotheses** (logon type/source, USB serials across profiles, OneDrive/registry account bindings) — execute them as the binding work order. **Every** MEDIUM+ contested principal must reach CONFIRMED/REFUTED/SAME-AS or be parked controller-unknown/evidence-unavailable before Report — not just the leading one.
+**`reason.hypothesize` on the case question** — at the very start of initial Verify, BEFORE `reason.plan`. Pass `observation`=case question, `evidence`=evidence summary, `context`=full case context. Returned hypotheses are the testable propositions; capture each `hypothesis_id`, route findings via `tested_hypothesis_id`. Run again per material pivot question. Its `priority_tools` carry the **discriminators resolving the top two competing hypotheses** (logon type/source, USB serials across profiles, OneDrive/registry account bindings) — execute them as the binding work order. **Every** MEDIUM+ contested principal must reach CONFIRMED/REFUTED/SAME-AS or be parked controller-unknown/evidence-unavailable before Debrief — not just the leading one.
 
 **The tier is arithmetic, not an opinion (Phase J).** `record_finding` computes `tier_achievable` from the **artifact classes** the cited calls carry (`data/fk/tiering.yaml`: per act, and per channel for egress; two classes from the SAME tool run count once). Asking above it is refused by gate `tier_contract` with `tier_path` naming the exact missing classes and the tools that produce them (e.g. "CONFIRMED for act=execution needs 1 more of execution_primary: Prefetch [ez.pecmd], Amcache [ez.amcacheparser]"). Collect and cite those tools, or record at the reachable tier with the gap documented — the tier must match the evidence in both directions; asking lower is accepted with a symmetric `tier_headroom` note. `reason.confidence_score(act=, channel=, input_call_ids=[...])` is a deterministic preview of the same lookup. `reason.evaluate_finding` is a **fact-checker only**: SUPPORTED (stated facts are in the cited rows) / CONTRADICTED (a row contradicts a fact — sticky CHALLENGED) / UNVERIFIABLE (deciding rows not visible — UNCERTAIN); it is told the server-computed tier (`TIER CONTRACT`), does not judge it, and `intended_tier` is ignored. Cite the **extractor run** (the `ez.*`/`misc.*` call that wrote the CSV), not only a `read.output` subset — the reviewer fetches columns from what you cite, and a `read.*` inherits the extractor's artifact class.
 
-**`reason.plan`** — at the start of every Triage entry (initial + each pivot). Before the **initial** call, run this parallel batch — **MCP wrappers only** (all in `DAIR_GATE_ALLOWLIST`, seconds each):
+**`reason.plan`** — at the start of every Verify entry (initial + each pivot). Before the **initial** call, run this parallel batch — **MCP wrappers only** (all in `DAIR_GATE_ALLOWLIST`, seconds each):
 - `ez_recmd_hive` on SOFTWARE / SYSTEM / SAM — OS+install / ComputerName+timezone+services / local users+last login
 - `vol_symbol_check`; `strings_stat_file` on the memory image; `hash_verify_evidence_hash` on each evidence file (once per file per case)
 
-**Do NOT shell out to `dotnet …RECmd.dll` or `/usr/local/bin/vol`** — `source="claude_code_bash"` entries fail the cold-start gate (`protocol_violation: no_active_dair_batch`) and any finding citing them refuses via `mcp_routing`. Skip `ewf_info`/`mmls`/`fsstat`/`vol_info` (slow, uninformative), and skip `ewf_verify` once `hash_verify_evidence_hash` has recorded the result for that image (it re-reads the whole image for the same answer). Pass combined output as `evidence_available`. For pivot Triage entries use whatever artifacts exist (skip the pre-plan reads if the image isn't mounted). `reason.plan` directives inform Collect ordering — re-call mid-Collect if findings change the picture.
+**Do NOT shell out to `dotnet …RECmd.dll` or `/usr/local/bin/vol`** — `source="claude_code_bash"` entries fail the cold-start gate (`protocol_violation: no_active_dair_batch`) and any finding citing them refuses via `mcp_routing`. Skip `ewf_info`/`mmls`/`fsstat`/`vol_info` (slow, uninformative), and skip `ewf_verify` once `hash_verify_evidence_hash` has recorded the result for that image (it re-reads the whole image for the same answer). Pass combined output as `evidence_available`. For pivot Verify entries use whatever artifacts exist (skip the pre-plan reads if the image isn't mounted). `reason.plan` directives inform Collect ordering — re-call mid-Collect if findings change the picture.
 
 **`reason.hypothesize`** — during Analyze and whenever any arise in **any phase**: process with orphaned/ghost parent PID; unsigned/unknown executable on disk or in memory; network connection to an internal host that isn't a DC or known infra; scheduled task / service / Run key not present before the incident window.
 
@@ -329,7 +388,7 @@ For `misc.submit_finding`, the separate evaluate, confidence-score and cite-chec
 
 **Automatic CHALLENGED triggers** — flag without waiting: YARA match is the sole evidence for a CONFIRMED finding; an ATT&CK id can't be verified against the description; a mechanism claim has no cited raw artifact.
 
-**`reason.synthesize`** — Report phase only (`reason.synthesize`, `reason.pre_report_check` and `misc.write_final_report` are refused unless the SERVER-recorded phase is Report; a not-ready pre_report_check returns the trace to Collect — do the work, then `dair_assess` pops back to Report). Call `reason.readiness_status` beforehand to settle deterministic prerequisites without a model call. The server supplies complete active finding descriptions; superseded revisions remain in history. An unchanged semantic snapshot reuses the persisted successful synthesis. Structured factual issues remain open until an explicit, evidence-backed resolution or retirement of the referenced claim; another review omitting an issue does not close it. Only an evidence gap/unavailability with a reviewed narrower finding and typed disposition can become a report limitation. After two recorded synthesis rounds, remaining objections stop blocking and are carried into the report under "Reviewer limitations and unresolved objections" — resolve what the evidence supports in round two; do not reword to clear an objection. Follow-up rounds re-judge only changed findings and the open issues. A rejected resolution is returned in `review_items_rejected` with its reason; repair that item, the rest of the round stands. Tier-only opinions remain advisory. After synthesis, call `reason.pre_report_check`; approval is bound to the current findings, evidence and policy snapshot. Changes invalidate it, while narration alone does not.
+**`reason.synthesize`** — Debrief phase only (`reason.synthesize`, `reason.pre_report_check` and `misc.write_final_report` are refused unless the SERVER-recorded phase is Debrief; a not-ready pre_report_check leaves the trace in Debrief — the phase moves to Collect only when you start evidence work, and `dair_assess` pops back to Debrief afterwards). Call `reason.readiness_status` beforehand to settle deterministic prerequisites without a model call. The server supplies complete active finding descriptions; superseded revisions remain in history. An unchanged semantic snapshot reuses the persisted successful synthesis. Structured factual issues remain open until an explicit, evidence-backed resolution or retirement of the referenced claim; another review omitting an issue does not close it. Only an evidence gap/unavailability with a reviewed narrower finding and typed disposition can become a report limitation. After two recorded synthesis rounds, remaining objections stop blocking and are carried into the report under "Reviewer limitations and unresolved objections" — resolve what the evidence supports in round two; do not reword to clear an objection. Follow-up rounds re-judge only changed findings and the open issues. A rejected resolution is returned in `review_items_rejected` with its reason; repair that item, the rest of the round stands. Tier-only opinions remain advisory. After synthesis, call `reason.pre_report_check`; approval is bound to the current findings, evidence and policy snapshot. Changes invalidate it, while narration alone does not.
 
 
 **`reason.confidence_score`** — BEFORE `record_finding` for any tier above SUSPECTED. Deterministic tier + 0.0–1.0 score; if below intended, downgrade.
@@ -380,6 +439,7 @@ claim, dispositions and the tier contract (see below) are what they key on.
 - `negative_completeness` — a negative needs the complete source manifest for its category and coverage over the window.
 - grounding gates (`principal_attribution_grounding`, `exfil_channel_grounding`, `interactive_injection_grounding`, …) — attribution needs a session artifact; egress needs a transfer artifact.
 - `pre_report_check_required` — `reason.pre_report_check` must return `ready_to_report=true` before export/report.
+- DAIR waypoint gates (`verdict_required`, `loop_iteration_trigger`, `debrief_refused_phase_coverage`, `exit_decision_required`, `recommendation_grounding`, the root-cause blocker) — the Verify & Triage verdict, the loop's iteration triggers, one full pass before Debrief, the exit decision, and recommendations grounded in a CONFIRMED/LIKELY finding. See the DAIR section above and `docs/gates.md`.
 
 
 ## Typed claims (every CONFIRMED / LIKELY / UNCONFIRMED finding)
@@ -389,8 +449,8 @@ The control plane keys on what you **declare**, never on your wording. `misc.rec
 | Field | Values | Required when |
 |---|---|---|
 | `claim_kind` | `positive` \| `negative` | always |
-| `category` | `exfil` \| `logon_auth` \| `identity` \| `persistence` \| `device_initial_access` \| `execution` \| `delivery` \| `destruction` \| `attribution` \| `privilege_escalation` \| `other` | always |
-| `act` | `presence` \| `execution` \| `timeline` \| `account_creation` \| `persistence_install` \| `logon` \| `egress` \| `delivery` \| `possession` \| `c2` \| `lateral_movement` \| `credential_access` \| `privilege_escalation` \| `destruction` \| `attribution` \| `other` | always |
+| `category` | `exfil` \| `logon_auth` \| `identity` \| `persistence` \| `device_initial_access` \| `initial_access` \| `execution` \| `delivery` \| `destruction` \| `attribution` \| `privilege_escalation` \| `other` | always |
+| `act` | `presence` \| `execution` \| `timeline` \| `account_creation` \| `persistence_install` \| `logon` \| `egress` \| `delivery` \| `possession` \| `c2` \| `lateral_movement` \| `credential_access` \| `privilege_escalation` \| `destruction` \| `attribution` \| `initial_access` \| `other` | always |
 | `channel` | `removable` \| `cloud` \| `email` \| `web` \| `ftp` \| `chat` \| `c2` \| `other` | `act="egress"` |
 | `transfer_call_ids` | cids of the transfer artifact calls | `act="egress"` at CONFIRMED/LIKELY |
 | `recipients` / `receipt_call_ids` | who received it / destination-side receipt calls | `act` delivery/possession |
@@ -421,13 +481,13 @@ techniques are validated ATT&CK ids (`correlate.mitre_map` suggests candidates).
 not a finding — the claim about it still goes through `misc.submit_finding`.
 
 Each technique's ATT&CK detection strategy names the data sources that would confirm or
-scope it. `misc.list_iocs` and `dair_assess` (`ioc_coverage`, from Analyze on) show which of
-those sources have not been examined — **these are Scan work**: examine them with the listed
+scope it. `misc.list_iocs` and `dair_assess` (`ioc_coverage`, once the loop is under way) show which of
+those sources have not been examined — **these are Scope work**: examine them with the listed
 tools, or settle one with `misc.record_disposition(target_kind="coverage",
 target_id="<technique>:<data component>", reason=...)`. Open items are warnings, never
 blockers, and the report lists them as "Detection sources not examined". Related techniques
 (co-used by the same groups/software) are hypotheses to test, not requirements. Collection
-belongs in Collect/Analyze/Scan; synthesis only checks that the recorded findings hold together.
+belongs in the loop (Scope/Collect/Analyze); synthesis only checks that the recorded findings hold together.
 
 ---
 
@@ -451,6 +511,7 @@ misc.record_disposition(target_kind=..., target_id=..., reason=..., evidence_cal
 | `host` | host / IP | `out_of_scope` \| `evidence_unavailable` \| `excluded`\* |
 | `destruction_scope` | the destruction finding's call_id | `undetermined` |
 | `coverage` | `"<technique>:<data component>"` from the IOC coverage table | `absent_from_evidence` \| `inapplicable` \| `out_of_scope` |
+| `root_cause` | `initial_access` (the DAIR "how did they get in?" question) | `inapplicable` \| `evidence_unavailable` \| `undetermined` \| `out_of_scope` |
 
 \* asserts a fact about the evidence — `evidence_call_ids` must name successful evidence tool calls.
 
@@ -512,7 +573,7 @@ Returns `dashboard_url` (live trace dashboard). **Announce it to the operator in
 
 URL is also printed to stderr and written to `./analysis/dashboard.url`. Suppress with `launch_dashboard=False`.
 
-Add `_note="<narration>"` to **one** tool call per parallel batch — logged as an `agent_message` before the tools run; pass the same text you write to the user. Opening narration (before the first tool call) goes through `misc_record_agent_message`. (example: docs/agent-contract.md)
+Add `_note="<narration>"` to **one** tool call per parallel batch — logged as an `agent_message` before the tools run; pass the same text you write to the user. **Say why, not only what**: the server turns the trace into a replay script (`analysis/<case_id>_replay.sh`, exported to `reports/`; `docs/replay.md`) in which an analyst re-runs every command step by step, and your note is the "WHY" printed before the commands it introduced — name the question the batch answers and what led to it. You do nothing else to produce the script. Opening narration (before the first tool call) goes through `misc_record_agent_message`. (example: docs/agent-contract.md)
 
 Call `misc.record_finding(description, confidence, source, linked_call_id)` per confirmed finding — do not batch. `linked_call_id` = the `_trudi_call_id` of the source tool; every CONFIRMED finding must have one (primary traceability link).
 
@@ -532,7 +593,7 @@ Reasoning and DAIR request one versioned `RESULT` object. Known legacy formats r
 
 After `reason.synthesize`, call `reason.pre_report_check()`. If `ready_to_report=False`, resolve all `blocking_issues` first (evidence or typed dispositions — never wording).
 
-Then call `misc.export_execution_log(output_path)` with path `./reports/<case_id>_trace` (no extension — both `.json` and `.md` are written) and write the report with `misc.write_final_report(...)`. Both read the typed `ready_to_report` flag on the latest pre-report entry; raw writes into `reports/` are refused at PreToolUse. A refused export/report call is logged as a **failed** `<py>:` tool_call carrying the gate id.
+Then call `misc.export_execution_log(output_path)` with path `./reports/<case_id>_trace` (no extension — `.json`, `.md` and the replay script `<case_id>_replay.sh` are written; name the script in your closing message) and write the report with `misc.write_final_report(...)`. Both read the typed `ready_to_report` flag on the latest pre-report entry; raw writes into `reports/` are refused at PreToolUse. A refused export/report call is logged as a **failed** `<py>:` tool_call carrying the gate id.
 
 ---
 

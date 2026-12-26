@@ -1,6 +1,7 @@
 """Execution trace log — records tool calls, reason calls, and findings per case."""
 import contextvars
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -41,6 +42,54 @@ _flock_local = threading.local()
 
 current_mcp_tool: contextvars.ContextVar[str] = contextvars.ContextVar(
     "trudi_current_mcp_tool", default="")
+
+# The MCP invocation under way: {"seq": <id shared by every entry the call
+# writes>, "args": <the arguments the agent passed>}. Stamped on tool_call
+# entries as `mcp_call` / `mcp_args` so the replay script (tools/_replay.py) can
+# repeat the call with the same parameters — a tool that filters in Python
+# (strings.grep's pattern, misc.evtx_filter's event ids, every read.*) does not
+# show its parameters in the command line it runs.
+current_mcp_call: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "trudi_current_mcp_call", default=None)
+
+_REPLAY_REFRESH_SECONDS = float(os.environ.get("TRUDI_REPLAY_REFRESH_SECONDS") or "30")
+_REPLAY_SECRET_KEY_RE = re.compile(r"pass(word|wd)?|secret|token|api[_-]?key|credential", re.I)
+_REPLAY_ARG_VALUE_CAP = 4000
+_REPLAY_ARGS_CAP = 16000
+
+
+def replay_args(args: dict | None) -> tuple[dict | None, bool]:
+    """(`args` as stored on a trace entry, truncated?). Narration (`_note`) is
+    dropped, secret-looking values are redacted, and an oversized value is cut
+    (the entry is then marked so the replay never runs a shortened argument)."""
+    if not isinstance(args, dict):
+        return None, False
+    truncated = False
+
+    def clean(v, key=""):
+        nonlocal truncated
+        if key and _REPLAY_SECRET_KEY_RE.search(key):
+            return "<redacted>"
+        if isinstance(v, str):
+            if len(v) > _REPLAY_ARG_VALUE_CAP:
+                truncated = True
+                return v[:_REPLAY_ARG_VALUE_CAP]
+            return v
+        if isinstance(v, dict):
+            return {str(k): clean(x, str(k)) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [clean(x) for x in v]
+        if isinstance(v, (int, float, bool)) or v is None:
+            return v
+        return str(v)
+
+    out = {str(k): clean(v, str(k)) for k, v in args.items() if k != "_note"}
+    try:
+        if len(json.dumps(out, default=str)) > _REPLAY_ARGS_CAP:
+            return None, True
+    except (TypeError, ValueError):
+        return None, True
+    return out, truncated
 
 
 @contextmanager
@@ -362,6 +411,35 @@ def _render_entries(case_id: str | None, entries: list[dict]) -> str:
             lines.append(f"- `{ts}` {prefix}**📌 DISPOSITION** {e.get('target_kind')}:"
                          f"`{e.get('target_id')}` → {e.get('reason')}{ev_s}"
                          + (f" — {e.get('note')[:200]}" if e.get("note") else ""))
+        elif t == "dair_decision":
+            if e.get("decision_kind") == "verification":
+                lines.append(
+                    f"\n- `{ts}` {prefix}**⚖ VERIFY & TRIAGE** verdict: **{e.get('verdict')}**"
+                    + (f" · risk {e.get('risk')}" if e.get("risk") else "")
+                    + (f" · {e.get('classification')}" if e.get("classification") else "")
+                    + (f" · decided by {e.get('decided_by')}" if e.get("decided_by") else ""))
+                if e.get("premise"):
+                    lines.append(f"  - **detection:** {str(e['premise'])[:300]}")
+                if e.get("rationale"):
+                    lines.append(f"  - **rationale:** {str(e['rationale'])[:300]}")
+                if e.get("missing"):
+                    lines.append(f"  - **missing:** {str(e['missing'])[:300]}")
+            else:
+                risks = e.get("residual_risks") or []
+                lines.append(
+                    f"\n- `{ts}` {prefix}**⚖ LOOP EXIT** after pass {e.get('loop_pass', '?')}"
+                    f" · decided by {e.get('decided_by')} · {len(risks)} residual risk(s) accepted")
+                if e.get("rationale"):
+                    lines.append(f"  - **rationale:** {str(e['rationale'])[:300]}")
+                for r in risks[:8]:
+                    lines.append(f"  - residual: {str(r)[:200]}")
+        elif t == "recommendation":
+            fc = e.get("finding_call_ids") or []
+            lines.append(
+                f"- `{ts}` {prefix}**🛡 RECOMMENDATION** [{e.get('action_kind')}] "
+                f"`{e.get('target')}` — {str(e.get('action') or '')[:240]}"
+                + (" (withdrawn)" if e.get("withdrawn") else " (not performed)")
+                + (f" ← findings #{', #'.join(str(c) for c in fc)}" if fc else ""))
         elif t == "reason_evidence_fetch":
             reqs = e.get("requests") or []
             summary = "; ".join(
@@ -614,6 +692,60 @@ class ExecutionLog:
         self._entries.append(entry)
         self._index_version += 1
         self._flush()
+        self._refresh_replay_script()
+
+    # ── replay script ────────────────────────────────────────────────────────
+    # `<analysis>/<CASE>_replay.sh` (tools/_replay.py) is kept current while the
+    # investigation runs, so it exists at any moment — not only after export.
+    _replay_last: float = 0.0
+    _replay_path_seen: str | None = None
+
+    def replay_script_path(self) -> str | None:
+        if not self._path:
+            return None
+        from tools._replay import script_path_for
+        return script_path_for(self._path)
+
+    def _refresh_replay_script(self, force: bool = False) -> str | None:
+        """Rewrite the replay script from the trace ON DISK (which also holds
+        the entries the hooks wrote). Throttled, off the caller's thread, never
+        raises. TRUDI_REPLAY_SCRIPT=0 turns it off."""
+        try:
+            if str(os.environ.get("TRUDI_REPLAY_SCRIPT", "1")).lower() in ("0", "false", "off", "no"):
+                return None
+            path = self._path
+            if not path:
+                return None
+            import time as _time
+            now = _time.time()      # wall clock: a throttle only, and tests patch monotonic
+            if path != self._replay_path_seen:
+                # A trace just opened: wait one interval before the first write
+                # (short-lived logs — tests, smoke scripts — never produce one).
+                self._replay_path_seen, self._replay_last = path, now
+                if not force:
+                    return None
+            if not force and now - self._replay_last < _REPLAY_REFRESH_SECONDS:
+                return None
+            self._replay_last = now
+            from tools._replay import script_path_for, write_script
+            out = script_path_for(path)
+
+            def work() -> None:
+                try:
+                    with open(path) as f:
+                        data = json.load(f)
+                    write_script(data, path, out, python=sys.executable)
+                except Exception as e:  # never let the script cost a trace entry
+                    _warn(f"replay script refresh failed ({out}): {e}")
+
+            if force:
+                work()
+            else:
+                threading.Thread(target=work, daemon=True, name="trudi-replay-script").start()
+            return out
+        except Exception as e:
+            _warn(f"replay script refresh failed: {e}")
+            return None
 
     def index(self) -> LogIndex:
         """Return memoized indices over self._entries.
@@ -696,10 +828,16 @@ class ExecutionLog:
         the dair_call's own entry (and every subsequent entry) is stamped with
         the post-transition phase.
         """
+        from core.dair_phases import canonical as _canon, COLLECT as _COLLECT
         sa = (stack_action or "stay").lower()
+        # A trace written before the DAIR waypoint vocabulary names its phases
+        # Triage/Collect/Analyze/Scan/Report; replay it under the waypoints.
+        legacy_triage = str(current_phase or "").strip().lower() == "triage"
+        current_phase = _canon(current_phase)
+        next_phase = _canon(next_phase)
         # First-ever dair_call: before DAIR has run, the phase the agent
         # declares is authoritative (a resumed session passes its stack), even
-        # over the Triage default a fresh or rehydrated log starts with.
+        # over the Verify default a fresh or rehydrated log starts with.
         first = not getattr(self, "_dair_seen", False)
         self._dair_seen = True
         if first and sa == "stay" and current_phase and current_phase != self._current_phase:
@@ -736,16 +874,17 @@ class ExecutionLog:
             )
         # stack_action == "stay" → no change to stack (but agent reconciliation below)
 
-        # Triage-satisfied without explicit push: auto-advance to Collect so
-        # subsequent entries are correctly attributed.
-        if (verification_satisfied and sa == "stay"
-                and (current_phase == "Triage" or self._current_phase == "Triage")):
+        # LEGACY traces only: Triage-satisfied without an explicit push advanced
+        # to Collect (now Collect). Under the waypoint vocabulary the Verify
+        # gate is left by a recorded verdict (dair_verify) or an explicit push,
+        # never by a flag on a `stay`.
+        if verification_satisfied and sa == "stay" and legacy_triage:
             self._phase_stack.append({
-                "phase": "Collect",
+                "phase": _COLLECT,
                 "entry_reason": "verification_satisfied",
                 "depth": len(self._phase_stack),
             })
-            self._current_phase = "Collect"
+            self._current_phase = _COLLECT
 
         # First-ever dair_call (cold start, no transition): adopt the
         # declared current_phase AND push it onto the stack so depth is 1
@@ -761,12 +900,13 @@ class ExecutionLog:
                 })
 
         # The model's echoed `current_phase` never moves the phase: only an
-        # explicit push/pop, the Triage-satisfied advance, or a recorded server
-        # transition does. (2026-09-23: an agent passing phase_stack="[]" made the
+        # explicit push/pop or a recorded server transition does. (2026-09-23: an agent passing phase_stack="[]" made the
         # model believe it was in Triage, and a `stay` adopted that over Collect.)
 
     def _apply_server_transition(self, to_phase: str, reason: str) -> None:
         """Push `to_phase` above the current frame (so a pop resumes it)."""
+        from core.dair_phases import canonical as _canon
+        to_phase = _canon(to_phase)
         if not to_phase or self._current_phase == to_phase:
             return
         self._phase_stack.append({"phase": to_phase, "entry_reason": reason or "",
@@ -776,8 +916,11 @@ class ExecutionLog:
     def record_phase_transition(self, to_phase: str, reason: str, trigger: str = "",
                                 input_call_ids: list[int] | None = None) -> int:
         """A server-initiated phase change, recorded so rehydration replays it
-        and the agent can see it: Report work that needs evidence goes to
-        Collect instead of being refused. No-op (0) when already there."""
+        and the agent can see it: Debrief work that needs evidence goes back
+        into the response actions loop instead of being refused. No-op (0)
+        when already there."""
+        from core.dair_phases import canonical as _canon
+        to_phase = _canon(to_phase)
         with self._lock:
             self._auto_recover()
             self._require_configured(f"phase_transition -> {to_phase}")
@@ -816,11 +959,11 @@ class ExecutionLog:
                 verification_satisfied=bool(e.get("verification_satisfied")),
             )
         # If no dair_call has happened yet on the rehydrated trace, default
-        # to Triage so subsequent entries are phased.
+        # to Verify so subsequent entries are phased.
         if not self._current_phase:
-            self._current_phase = "Triage"
+            self._current_phase = "Verify"
             self._phase_stack = [{
-                "phase": "Triage",
+                "phase": "Verify",
                 "entry_reason": "session_resume_default",
                 "depth": 0,
             }]
@@ -897,15 +1040,15 @@ class ExecutionLog:
             self._last_dair_cid = 0
             self._case_id = case_id
             self._path = path
-            # Default to Triage — the DAIR spec says every investigation starts
-            # there ("with a confirmed positive detection already in hand"),
-            # so every entry from session start should be stamped with a phase.
+            # Default to Verify — a DAIR investigation starts at the Verify &
+            # Triage waypoint with a detection in hand, so every entry from
+            # session start is stamped with a phase.
             # The first dair_assess will reconcile if the agent's declared
             # current_phase differs.
             self._dair_seen = False
-            self._current_phase = "Triage"
+            self._current_phase = "Verify"
             self._phase_stack = [{
-                "phase": "Triage",
+                "phase": "Verify",
                 "entry_reason": "session_start_default",
                 "depth": 0,
             }]
@@ -1398,6 +1541,57 @@ class ExecutionLog:
             self._append_entry(entry)
             return cid
 
+    def record_dair_decision(self, decision_kind: str, fields: dict,
+                             input_call_ids: list[int] | None = None) -> int:
+        """A typed DAIR decision (`dair_decision`): the Verify & Triage verdict
+        (decision_kind="verification") or the response-actions-loop exit
+        (decision_kind="loop_exit"). Validated in the MCP tool; this persists."""
+        with self._lock:
+            self._auto_recover()
+            self._require_configured(f"dair_decision: {decision_kind}")
+            cid = self._next_id()
+            entry: dict = {"call_id": cid, "type": "dair_decision", "ts": _utcnow(),
+                           "decision_kind": decision_kind}
+            for k, v in (fields or {}).items():
+                if v not in (None, "", [], {}):
+                    entry[k] = v
+            if input_call_ids:
+                entry["input_call_ids"] = [int(c) for c in input_call_ids if c]
+            elif self._last_dair_cid:
+                entry["input_call_ids"] = [self._last_dair_cid]
+            self._append_entry(entry)
+            return cid
+
+    def record_recommendation(self, action_kind: str, target: str, target_norm: str,
+                              action: str, finding_call_ids: list[int],
+                              rationale: str = "", ioc_keys: list[str] | None = None,
+                              withdrawn: bool = False,
+                              input_call_ids: list[int] | None = None) -> int:
+        """A typed response recommendation (`recommendation`) — contain /
+        eradicate / recover for one scoped item. NEVER executed: TRUDI is
+        read-only on evidence. Validated in the MCP tool; this persists."""
+        with self._lock:
+            self._auto_recover()
+            self._require_configured(f"recommendation: {action_kind}:{target}")
+            cid = self._next_id()
+            entry: dict = {"call_id": cid, "type": "recommendation", "ts": _utcnow(),
+                           "action_kind": action_kind, "target": str(target)[:300],
+                           "target_norm": target_norm, "action": str(action)[:1000],
+                           "finding_call_ids": sorted({int(c) for c in finding_call_ids if c}),
+                           "performed": False}
+            if rationale:
+                entry["rationale"] = str(rationale)[:1000]
+            if ioc_keys:
+                entry["ioc_keys"] = [str(k)[:300] for k in ioc_keys][:20]
+            if withdrawn:
+                entry["withdrawn"] = True
+            if input_call_ids:
+                entry["input_call_ids"] = [int(c) for c in input_call_ids if c]
+            elif self._last_dair_cid:
+                entry["input_call_ids"] = [self._last_dair_cid]
+            self._append_entry(entry)
+            return cid
+
     def record_finding_refused(
         self,
         description: str,
@@ -1465,8 +1659,24 @@ class ExecutionLog:
         output_path: str | None = None,
         exit_meaning: str = "",
         gate: str = "",
+        argv: list[str] | None = None,
+        argv_more: list[list[str]] | None = None,
+        argv_filtered: bool = False,
+        cwd: str | None = None,
+        env_delta: dict | None = None,
+        stdout_sha256: str | None = None,
+        stdout_file: dict | None = None,
     ) -> int:
         """Record a tool execution.
+
+        argv / cwd / env_delta / stdout_sha256 / stdout_file: the replay record
+            of a subprocess — its exact argument vector (`cmd` is the same
+            joined with spaces, for display), working directory, environment
+            overrides, the SHA-256 of its complete stdout, and the file stdout
+            was redirected to. `argv_more` holds further commands the same
+            entry stands for; `argv_filtered` says the recorded stdout is the
+            tool's filtered result, not the command's raw output. A pure-Python tool has no argv; its stdout hash
+            is taken over `stdout_full`.
 
         stdout_full: the COMPLETE captured stdout (before the agent-facing
             caps). The entry keeps `stdout_excerpt[:600]` for readability; when
@@ -1502,6 +1712,30 @@ class ExecutionLog:
             _mcp_tool = current_mcp_tool.get()
             if _mcp_tool:
                 entry["mcp_tool"] = _mcp_tool
+            _mcp_call = current_mcp_call.get()
+            if isinstance(_mcp_call, dict):
+                entry["mcp_call"] = _mcp_call.get("seq")
+                if _mcp_call.get("args") is not None:
+                    entry["mcp_args"] = _mcp_call["args"]
+                if _mcp_call.get("args_truncated"):
+                    entry["mcp_args_truncated"] = True
+            if argv:
+                entry["argv"] = [str(a) for a in argv]
+            if argv_more:
+                entry["argv_more"] = [[str(a) for a in av] for av in argv_more if av]
+            if argv_filtered:
+                entry["argv_filtered"] = True
+            if cwd:
+                entry["cwd"] = str(cwd)
+            if env_delta:
+                entry["env"] = dict(env_delta)
+            if stdout_file:
+                entry["stdout_file"] = dict(stdout_file)
+            if stdout_sha256:
+                entry["stdout_sha256"] = stdout_sha256
+            elif stdout_full:
+                entry["stdout_sha256"] = hashlib.sha256(
+                    stdout_full.encode("utf-8", errors="replace")).hexdigest()
             if timed_out:
                 entry["timed_out"] = True
             if stdout_excerpt:
@@ -1528,12 +1762,13 @@ class ExecutionLog:
             if input_call_ids:
                 entry["input_call_ids"] = [int(c) for c in input_call_ids if c]
             # Protocol audit: flag a forensic tool_call that ran outside an active
-            # DAIR phase (i.e. in Report, after DAIR decided the investigation is
+            # DAIR phase (i.e. in Debrief, after DAIR decided the investigation is
             # converging). Read DAIR's own phase state, not a window count, so a
             # long collection batch is never flagged. Surfaced in the trace so a
             # protocol lapse stays auditable.
             phase = self._current_phase or ""
-            if phase and phase not in ("Triage", "Collect", "Analyze", "Scan"):
+            from core.dair_phases import ACTIVE_PHASES as _ACTIVE, canonical as _canon2
+            if phase and _canon2(phase) not in _ACTIVE:
                 entry["protocol_violation"] = f"forensic_tool_in_{phase.lower()}_phase"
             self._append_entry(entry)
             return entry["call_id"]
@@ -2028,11 +2263,25 @@ class ExecutionLog:
             md_ok = True
         except OSError as e:
             _warn(f"export MD write failed ({path}.md): {e}")
+        # The replay script travels with the exported trace, and the working
+        # copy beside the live trace is brought up to date.
+        replay_path = None
+        try:
+            if str(os.environ.get("TRUDI_REPLAY_SCRIPT", "1")).lower() not in ("0", "false", "off", "no"):
+                from tools._replay import script_path_for, write_script
+                replay_path = write_script(data, path + ".json", script_path_for(path + ".json"),
+                                           python=sys.executable)
+                if fallback_path:
+                    write_script(data, fallback_path, script_path_for(fallback_path),
+                                 python=sys.executable)
+        except Exception as e:
+            _warn(f"export replay script failed ({path}): {e}")
 
         return {
             "entry_count": entry_count,
             "json_wrote": json_ok,
             "md_wrote": md_ok,
+            "replay_script": replay_path,
         }
 
 

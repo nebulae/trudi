@@ -178,9 +178,9 @@ def live_scheduled_tasks(host: str) -> dict:
 def live_persistence_audit(host: str) -> dict:
     """One-shot persistence sweep — services + timers + crontabs + autostart files.
 
-    Composite Triage tool: covers systemd services, timers, crontabs,
+    Composite triage tool: covers systemd services, timers, crontabs,
     /etc/rc.local, /etc/profile.d/*, ~/.bashrc tails, and kernel modules
-    loaded since boot. Use during Triage to surface high-yield persistence
+    loaded since boot. Use during Verify / Scope to surface high-yield persistence
     candidates before deciding what to drill into.
     """
     return ssh_run(

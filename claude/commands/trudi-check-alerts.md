@@ -48,7 +48,7 @@ come **before the tick's first `reason.hypothesize` / `reason.plan` /
 `dair_assess` call.**
 
 This **OVERRIDES** the global TRUDI contract's *"run `reason.hypothesize` at the
-very start of Triage, before `reason.plan`."* In a live-monitoring tick, **Triage
+very start of Verify, before `reason.plan`."* In a live-monitoring tick, **Verify
 does not begin — and no `reason.*`/`dair_assess` call fires — until the reversible
 block is executed AND the eradication action is queued for approval (or you've
 confirmed there is nothing to eradicate).**
@@ -168,9 +168,9 @@ else:
 After this step, the active trace is the per-investigation file. The
 `user_message` hook follows automatically via the session beacon.
 
-**Opening the investigation is NOT entering Triage.** Do not call
+**Opening the investigation is NOT entering Verify.** Do not call
 `reason.hypothesize` / `reason.plan` / `dair_assess` here. Your very next actions
-are step 4's response reflex (snapshot → block → eradication popup). Triage (step
+are step 4's response reflex (snapshot → block → eradication popup). Verify (step
 6) begins only after that.
 
 > If `rehydrated_entries > 0` AND `alerts.empty` — we're only here to handle a
@@ -496,13 +496,18 @@ Pass `_note` on one tool per parallel batch.
 - The investigation chain runs **once per bundle**, not once per
   alert. The bundle's evidence is the union of every alert's evidence,
   and a single `dair_assess` decides what to investigate for the whole
-  set. DAIR's Scan→Triage push will surface per-host pivots inside
+  set. DAIR's Scope→Verify push (a new host entering scope) will surface per-host pivots inside
   that one investigation if cross-host evidence appears.
 - `start_investigation` is idempotent — calling it again with the same
   `investigation_id` rehydrates the existing trace and returns
   `rehydrated_entries > 0`. The slash command can crash, the operator
   can interrupt, the /loop can fire again; nothing is lost.
-- If `dair_assess` returns `next_phase: "Report"` inside an
+- A live-monitoring investigation trace runs the same DAIR waypoints
+  (Verify → Scope → Collect → Analyze → Recommend → Debrief) WITHOUT the
+  static-case ceremony: no `dair.verify` verdict, no forced loop passes, no
+  exit decision, no root-cause requirement — containment here is real and is
+  gated by `respond.*` approvals instead.
+- If `dair_assess` returns `next_phase: "Debrief"` inside an
   investigation, that's fine — call `reason.synthesize` +
   `reason.pre_report_check` and let `end_investigation`'s auto-export
   produce the report. The case-wide trace stays minimal.

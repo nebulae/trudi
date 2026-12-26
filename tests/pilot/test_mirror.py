@@ -24,7 +24,7 @@ GOLDEN = {
         {"type": "tool_call", "call_id": 3, "ts": "2026-08-31T10:02:00Z",
          "cmd": "tsk.fls /e/disk.E01", "stdout_excerpt": "",
          "success": False, "exit_code": 1, "stderr": "bad offset"},
-        {"type": "dair_call", "call_id": 4, "current_phase": "Triage",
+        {"type": "dair_call", "call_id": 4, "current_phase": "Verify",
          "next_phase": "Collect", "transition_rationale": "plan satisfied",
          "directives": {"priority_tools": ["ez.evtxecmd", "misc.readpst_extract"]}},
         {"type": "finding", "call_id": 5, "linked_call_id": 2,

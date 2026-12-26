@@ -6,6 +6,7 @@ import pytest
 from core.execution_log import ExecutionLog
 from tools._gates import _entities as EN
 from tools._gates import _dispositions as D
+from tests.dair_helpers import dair_cycle
 
 
 class TestEntities:
@@ -207,8 +208,7 @@ class TestDispositionEvidenceRelevance:
         from unittest.mock import patch
         from tools.reasoning import reason_pre_report_check
         l = self._log(tmp_path)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l)
         l.record_reason_call("reason_plan", True, "plan", {})
         l.record_reason_call("reason_synthesize", True, "ok", {})
         l.record_finding("x present", "SUSPECTED", "t")

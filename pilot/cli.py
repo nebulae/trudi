@@ -1,6 +1,6 @@
 """The `trudi` umbrella command — one entry point, two operating modes.
 
-    trudi --mode agent   # autonomous: the LLM runs the investigation to Report
+    trudi --mode agent   # autonomous: the LLM runs the investigation to Debrief
     trudi --mode pilot   # analyst-driven: the LLM is the copilot, you drive
 
 Both modes launch an agent client (Claude Code or OpenCode) in the case
@@ -116,6 +116,10 @@ def launch(case_dir: str, client: str, mode: str, mirror: bool = False) -> int:
     # The MCP connect timeout is read from the client's environment at startup.
     # A cold server start took 30.14 s against the 30,000 ms default (run 8,
     # 2026-09-22) and the client treated the server as gone.
+    # The MCP server inherits the client's environment: this is how it knows
+    # whether an operator is present to make the DAIR triage / loop-exit
+    # decisions (core/mode.py) or the run is unattended.
+    os.environ["TRUDI_MODE"] = mode
     os.environ.setdefault("MCP_TIMEOUT", "120000")
     os.environ.setdefault("MCP_TOOL_TIMEOUT", "1800000")
     print(f"launching {client} ({mode} mode) in {case_dir}")

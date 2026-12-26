@@ -14,7 +14,8 @@ from __future__ import annotations
 from ._entities import norm_entity
 
 TARGET_KINDS = ("source", "tool", "challenge", "principal", "correspondent",
-                "device", "hypothesis", "host", "destruction_scope", "coverage")
+                "device", "hypothesis", "host", "destruction_scope", "coverage",
+                "root_cause")
 
 REASONS = ("absent_from_evidence", "inapplicable", "out_of_scope", "noise",
            "excluded", "not_a_principal", "controller_unknown",
@@ -46,6 +47,12 @@ ALLOWED: dict[str, frozenset] = {
     # "<technique>:<data component>" from the IOC coverage table (a warning, never a blocker).
     "coverage":          frozenset({"absent_from_evidence", "inapplicable", "out_of_scope",
                                     "present_unparseable"}),
+    # target_id "initial_access": the DAIR root-cause question ("how did they
+    # get in?") settled without a finding — it does not apply (an insider using
+    # their own access), the evidence cannot show it, or it was examined and
+    # stays undetermined.
+    "root_cause":        frozenset({"inapplicable", "evidence_unavailable", "undetermined",
+                                    "out_of_scope"}),
 }
 
 # Reasons that settle a manifest source / tool / challenge without running it.

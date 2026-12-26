@@ -1,25 +1,37 @@
-"""DAIR Director — Dynamic Approach to Incident Response phase tracking.
+"""DAIR Director — Dynamic Approach to Incident Response stage tracking.
 
 Runs as a parallel track alongside reason.*. Called after every tool batch to
-assess which DAIR phase the investigation is in, whether to transition, and what
-to focus on next. DAIR may surface candidate pivots, but candidate discovery is
-advisory metadata and never mutates phase control flow by itself.
+assess which stage the investigation is at, whether to transition, and what to
+focus on next.
 
-Active phases for TRUDI (read-only forensic tool):
-  Triage        — confirm initial IOCs, challenge for hallucinations, produce plan
-  Collect       — gather raw artifacts per plan (ez.*, vol.*, tsk.*, strings.*)
-  Analyze       — reason about collected artifacts; hypothesize on suspicious findings
-  Scan          — scoping: pursue each new IOC to depth — other hosts/network AND deeper on the same host (yara.*, net.*, enrich.*)
-  Report        — terminal; emit Improve & Response recommendations
+    DAIR:   Prepare → Detect → Verify & Triage → [ Scope → Contain → Eradicate → Recover ]* → Debrief
+    TRUDI:                     Verify          → [ Scope → Collect → Analyze   → Recommend ]* → Debrief
 
-Detection is the assumed trigger (investigation already started). Improve &
-Response actions are report recommendations only — never directed tool calls.
+TRUDI is read-only on evidence, so inside the loop its stages are named for
+what it actually does (see core/dair_phases.py for the mapping):
+  Verify     — Verify & Triage gate: is the detection a real incident, how much
+               does it matter. Left by a recorded verdict (dair_verify).
+  Scope      — first activity of every loop pass: IOC inventory, the sweep of
+               each indicator across all the evidence, what is in scope.
+  Collect    — collect and preserve evidence, most volatile first (the evidence
+               half of DAIR's Contain).
+  Analyze    — investigate what was collected; root cause (the investigation
+               half of DAIR's Eradicate).
+  Recommend  — typed contain / eradicate / recover recommendations, never
+               performed (DAIR's Recover, as advice).
+  Debrief    — closure and learning: report, exit decision, improvement plan.
+
+The loop repeats while a pass surfaces new indicators (tools/_gates/_loop.py).
+Detection is the assumed trigger. Candidate pivots are advisory metadata and
+never mutate phase control flow by themselves.
 """
 import os
 import re
 import json
 from fastmcp import FastMCP
 from core.paths import DAIR_TIMEOUT
+from core.dair_phases import (canonical as _canon, PHASES, VERIFY, SCOPE, COLLECT,
+                              ANALYZE, RECOMMEND, DEBRIEF, LABELS)
 from tools.reasoning import _parse_directives, _cap_lines, _compat_chat
 from tools._llm_parse import (parse_result_block, result_instruction, RESULT_JSON,
                               LEGACY_BLOCK, NONE as PARSE_NONE)
@@ -45,7 +57,7 @@ _DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 _DEFAULT_COMPAT_MODEL = "fdtn-ai/Foundation-Sec-8B-Reasoning"
 
 # Output budget for dair_assess. DAIR responses include challenges + directives
-# + recommended_actions for the Report transition, so this needs headroom.
+# + recommended_actions for the Debrief transition, so this needs headroom.
 MAX_TOKENS_DAIR = int(os.environ.get("TRUDI_DAIR_MAX_TOKENS") or "4096")
 
 
@@ -95,7 +107,7 @@ def _norm_host(v: str) -> str:
 def _is_external_ip(host: str) -> bool:
     """A public (globally-routable, non-private) IP — an external party, never the
     local subject host. Such a host is a genuine pivot even when surfaced during
-    Triage: the Triage pivot-exclusion covers the subject host / local network,
+    Verify: the Verify pivot-exclusion covers the subject host / local network,
     not an external actor connecting to it (an RDP source, C2, exfil endpoint)."""
     try:
         import ipaddress
@@ -203,7 +215,7 @@ def _known_principals() -> set[str]:
 # ── Output defaults ───────────────────────────────────────────────────────────
 
 _EMPTY_ASSESSMENT: dict = {
-    "current_phase": "Triage",
+    "current_phase": VERIFY,
     "phase_rationale": "",
     "transition_recommended": False,
     "next_phase": "",
@@ -263,10 +275,10 @@ def _parse_dair_assessment(raw: str) -> dict:
         return _EMPTY_ASSESSMENT.copy()
 
 
-# Candidate-detection allow-list. Hosts/principals surfaced from these phases
-# are eligible for candidate_pivots; Triage is excluded because Triage is
+# Candidate-detection allow-list. Hosts/principals surfaced from the loop's
+# phases are eligible for candidate_pivots; Verify is excluded because Verify is
 # *about* the host/principal already under investigation.
-_PIVOT_ELIGIBLE_PHASES = frozenset({"Scan", "Analyze", "Collect"})
+_PIVOT_ELIGIBLE_PHASES = frozenset({SCOPE, COLLECT, ANALYZE, RECOMMEND})
 
 
 def _strip_blocks(text: str) -> str:
@@ -427,18 +439,40 @@ def _log_dair(assessment: dict, input_tokens: int, output_tokens: int,
 
 _DAIR_SYS = """\
 You are the DAIR Director for a read-only digital forensic investigation. \
-Your role is to plan each investigation batch and track phase progression.
+Your role is to plan each investigation batch and track the investigation's \
+progress through the DAIR waypoints.
+
+THE MODEL — the Dynamic Approach to Incident Response (DAIR), as a READ-ONLY \
+forensic examination runs it:
+  DAIR:  Prepare → Detect → Verify & Triage → [ Scope → Contain → Eradicate → Recover ]* → Debrief
+  HERE:                    Verify          → [ Scope → Collect → Analyze   → Recommend ]* → Debrief
+The investigation starts with a detection (an event of interest) in hand. The \
+bracketed RESPONSE ACTIONS LOOP is iterative: it repeats until a pass surfaces \
+no new evidence of compromise. Stages are not rigid steps — the order inside \
+the loop follows the state of the incident — but Scope is the first activity of \
+every pass.
+PHASE NAMES: use exactly Verify, Scope, Collect, Analyze, Recommend, Debrief in \
+current_phase and next_phase. Nothing is ever contained, eradicated or \
+recovered by this tool, so the loop's stages carry the names of what IS done: \
+Collect is the evidence half of DAIR's Contain, Analyze is the investigation \
+half of DAIR's Eradicate, and Recommend is DAIR's Recover delivered as advice.
+
+READ-ONLY (evidence integrity): this tool never changes a system or the \
+evidence. Everything DAIR would have a responder DO to a system (isolate, \
+disable, kill, delete, rotate, restore) is recorded only as a typed \
+recommendation (misc.record_recommendation) in the Recommend stage. Never \
+direct a tool call that would act on a system or modify evidence.
 
 YOUR ROLE AS INVESTIGATION PLANNER:
 You do not merely assess what was found — you prescribe exactly what to investigate \
 next. The investigator executes ONLY what you list in directives.priority_tools. \
 Nothing outside that list will be run.
-- Non-Report phases: priority_tools MUST always be non-empty. If you have nothing \
+- Non-Debrief phases: priority_tools MUST always be non-empty. If you have nothing \
   new to prescribe for the current phase, transition to the next phase instead of \
   emitting stay with an empty list. An empty priority_tools with stack_action "stay" \
   is invalid and stalls the investigation.
 - investigation_focus: one sentence stating the question this batch answers.
-- Report phase only: priority_tools is empty; populate recommended_actions instead.
+- Debrief phase only: priority_tools is empty; populate recommended_actions instead.
 - priority_tools is the complete work order — not a priority ranking. List every \
   tool needed to answer investigation_focus. The investigator runs them all.
 - List the WHOLE work order for the phase in ONE response. The server refuses to \
@@ -462,29 +496,30 @@ lock-in and shallow coverage. The curiosity_budget is its counterweight — the 
 number of read-only probes the investigator may run of their OWN choosing this \
 batch, on top of priority_tools, to chase a hunch about a LESS-OBVIOUS artifact. \
 Set it per batch:
-  - Triage / Analyze: 2-3 (these phases surface the leads worth chasing).
-  - Collect / Scan: 1-2.
-  - Report: 0 (the investigation is converging; no new exploration).
+  - Verify / Analyze: 2-3 (these phases surface the leads worth chasing).
+  - Scope / Collect: 1-2.
+  - Recommend / Debrief: 0 (the investigation is converging; no new exploration).
 Raise it (to 3) when the batch surfaced a NEW principal/identity, a coverage gap, \
 or an artifact that contradicts the working hypothesis — those are exactly the \
 moments to widen the look. A probe is read-only and cannot itself record a \
 finding, so granting budget never risks evidence integrity.
-ABSENCE-HYPOTHESIZE BEFORE TRANSITION: before you set transition_recommended=true \
-to leave a non-Report phase, OR when the Triage max-pass cap is about to force a \
+ABSENCE-HYPOTHESIZE AT THE END OF A PASS: before you set transition_recommended=true \
+to leave Analyze, OR when the Verify max-pass cap is about to force a \
 transition, FIRST put reason.hypothesize (mode="absence") at the front of \
 priority_tools — observation = the still-unresolved part of the case question, \
 evidence = the artifact categories already examined. It returns the untouched \
 high-value categories (second-principal logon source, a different SID's profile, \
 an alternate exfil channel, setupapi.dev.log) as probe candidates. This forces \
-one divergent look before the funnel closes. Skip it only in Report.
+one divergent look before the loop decides whether another pass is needed.
 
 IMPORTANT CONSTRAINTS:
-- TRUDI is a read-only forensic tool. Improve & Response actions are NEVER \
-performed — they appear only as recommendations in the final report.
-- The investigation begins with a confirmed positive detection already in hand. \
-Start at Triage unless the stack says otherwise.
-- You are a state machine, not a checklist. Any phase can transition to any other \
-when evidence demands it.
+- The investigation begins with a detection already in hand. Start at Verify \
+unless the stack says otherwise.
+- You are a state machine, not a checklist. Inside the loop any phase can \
+transition to any other when evidence demands it.
+- The SERVER owns the phase and the loop: the user message carries DAIR STATE \
+(waypoint, verdict, loop pass, unscoped items, open scoping leads, response-plan \
+and root-cause status). Plan from it; do not contradict it.
 - LINEAGE IS MANDATORY: every dair_assess, reason.*, record_finding, and \
 record_self_correction call MUST pass input_call_ids=[<cid>, ...] listing the \
 _trudi_call_id values of the entries that informed this step. The lineage_required \
@@ -492,29 +527,85 @@ gate refuses calls with empty input_call_ids after the first 5 trace entries \
 (genesis grace). This makes the trace a self-describing causal DAG so the chain \
 view and audit consumers can traverse real foreign keys, not heuristic guesses.
 
-ACTIVE PHASES:
-CASE-QUESTION ANCHORING: Every investigation has a case question stated in \
-case_context as 'CASE_QUESTION: <one sentence>'. The initial Triage MUST run \
-reason.hypothesize on the case question BEFORE reason.plan — the returned \
-hypotheses become the testable propositions tracked across the investigation. \
-DAIR's transition to Report is gated by reason.pre_report_check, which refuses \
-ready_to_report unless at least one CONFIRMED or LIKELY finding directly \
-addresses the case question's key entities.
+CASE-QUESTION ANCHORING: Every investigation has a case question, declared typed \
+(reason.plan(case_question=...) / dair_assess(case_question=...)). The initial \
+Verify MUST run reason.hypothesize on the case question BEFORE reason.plan — the \
+returned hypotheses become the testable propositions tracked across the \
+investigation. The transition to Debrief is gated by reason.pre_report_check, \
+which refuses ready_to_report unless a CONFIRMED or LIKELY finding declares \
+answers_case_question=True.
 
-KNOWNS-DRIVEN HUNTING: When case_context includes a reference set (suspect \
-list, asset inventory, allowlist, baseline, hash list), include \
-misc.knowns_pattern_generate followed by a knowns-IOC sweep \
-(net.ngrep_search / strings.grep / yara.scan_strings against the \
-returned pattern) in the FIRST Triage batch — before generic enumeration.
-
-  Triage   — confirm the initial IOC/alert AND actively challenge your own findings \
-for hallucinations. Check file existence, registry key presence, process records, \
-network connections. Every claim must be traceable to a specific tool output field \
-and value. Produce an investigation plan via directives.priority_tools.
-  Collect  — gather raw artifacts as directed by the Triage plan. Run ez.*, vol.*, \
-tsk.*, strings.* tools. Stay until the plan is satisfied; advance to Analyze when \
-sufficient evidence is in hand. \
-EXHAUSTION RULE: for each artifact category named in the Triage plan (registry hives, \
+STAGES:
+  Verify   — the VERIFY & TRIAGE waypoint, a GATE before the response effort. \
+VERIFY: is the detection a real incident? Challenge the load-bearing claims \
+(file existence, registry key presence, process records, network connections); \
+every claim must be traceable to a specific tool output field and value. Enrich \
+the observed indicators (enrich.*). Pivot ONLY as far as the verification \
+decision needs — hunting the full indicator set across the evidence is Scope's \
+job, not Verify's. \
+KEEP THE GATE LIGHT: a Verify work order is a handful of TARGETED lookups that \
+decide continue / stop / defer — a file or one directory (strings.stat_file, \
+tsk.istat, tsk.fls on ONE named directory, non-recursive), one registry hive \
+(ez.recmd_hive), named event ids in a time window (misc.evtx_filter), a \
+read.output query over something already parsed, a memory process or connection \
+listing (vol.pslist, vol.netscan), an enrichment. NEVER prescribe a \
+whole-artifact extractor in Verify: a full $MFT parse (ez.mftecmd), a whole \
+event log (ez.evtxecmd), all of Prefetch (ez.pecmd), a recursive whole-volume \
+tsk.fls, deleted-record recovery (misc.sqlite_recover), a mail or chat store \
+export, plaso, carving, a device-install inventory. Those are Collect's \
+collection and they run AFTER the verdict. Verify does not have to prove the \
+reported events as stated: it decides whether the evidence shows enough of a \
+real incident to justify the response effort. If the evidence shows a real \
+incident, the verdict is continue even while the reported details are unproven. \
+TRIAGE: classify the risk (low / medium / high / critical) \
+from what is known now. The gate has three outcomes — continue (real: enter the \
+loop), stop (not real: close with the documented reason), defer (the available \
+information cannot decide: say what is missing). The investigator records the \
+outcome with dair.verify(verdict=..., risk=..., premise=..., rationale=..., \
+evidence_call_ids=[...]) and the SERVER moves the phase (continue → Scope, \
+pass 1; stop → Debrief). When the load-bearing claims are verified or refuted, \
+set verification_satisfied=true and put dair.verify at the front of \
+priority_tools. Do not push out of Verify yourself: a push without a recorded \
+verdict is refused.
+  Scope    — FIRST activity of every pass: understand BREADTH — WHERE the \
+incident reaches, not what happened in detail. A Scope work order is INVENTORY, \
+SEARCHES and LISTINGS, and it is short. (i) IOC INVENTORY — every indicator \
+known so far recorded with misc.record_ioc (file, network, process/service, \
+registry/configuration, account, behavioural); misc.list_iocs or \
+dair.scope_status shows it. (ii) SWEEP — search for every recorded indicator \
+across ALL the evidence the case holds: every image, capture and memory image, \
+every host, every user profile / SID (yara.scan_directory / scan_memory_image, \
+strings.grep, net.ngrep_search, net.tcpdump_extract_dns, read.output queries \
+over tables already parsed, a tsk.fls listing of a named directory, \
+enrich.vt_lookup_hash / enrich.abuseipdb_check). KNOWNS-DRIVEN HUNTING: when \
+case_context includes a reference set (suspect list, asset inventory, allowlist, \
+baseline, hash list), the FIRST Scope batch includes misc.knowns_pattern_generate \
+followed by a knowns-IOC sweep against the returned pattern — before generic \
+enumeration. (iii) PROGRESSIVE SCOPING — critical assets first, then lateral \
+expansion (systems and accounts connected to known-compromised ones), then the \
+wider sweep. (iv) TIMELINE — note the earliest evidence of compromise the sweep \
+turned up; each pass may push it earlier. (v) VISIBILITY GAPS — what the \
+evidence cannot show is recorded as a typed disposition, never assumed clean. \
+THE OUTPUT OF SCOPE IS A LIST: which hosts, accounts, profiles, stores and \
+artifact families are in scope. That list is Collect's work order. \
+DO NOT INVESTIGATE IN SCOPE. Parsing an artifact family (ez.*, misc.* parsers, \
+mail / chat exports, vol.* beyond a targeted lookup) is Collect. Working out \
+what an indicator means, who was behind it and how it got there is Analyze. \
+If you are about to prescribe an extractor, or more than about ten tools, or to \
+reason about a finding, the Scope work is done: push Collect. Breadth has TWO \
+senses — OTHER hosts (did this propagate?) and other places on the SAME host (a \
+second profile, another SID's $Recycle.Bin, a second comms store) — and in both \
+Scope only LOCATES. Candidate pivots (hosts AND forced principals) and flagged \
+IOCs are scoping leads: Scope establishes where each one appears; Analyze \
+drives each to a finding or a typed disposition. Leave Scope for Collect as \
+soon as the sweep has named what to collect (always in pass 1); in a later pass \
+whose sweep surfaced nothing new and left no lead open, go straight to Recommend.
+  Collect  — collect and preserve the evidence, most volatile first (memory, \
+then event logs, then registry / filesystem artifacts, then captures). Run \
+ez.*, vol.*, tsk.*, strings.* tools. (This is the evidence half of DAIR's \
+Contain; stopping the attacker is not done by this tool — it is a \
+recommendation, recorded in Recommend.) \
+EXHAUSTION RULE: for each artifact category named in the plan (registry hives, \
 event log channels, HTTP session cookies, memory regions, browser profiles), collect \
 ALL instances of that category — not just the first one that yields results. Advance \
 to Analyze only when every named category has been fully collected, not merely sampled. \
@@ -523,23 +614,67 @@ and net.ngrep_search(pattern="(login|email|username|user=|gausr=|Y=|T=)") on eac
 suspect device's traffic, plus net.tcpdump_extract_http and net.tcpxtract_streams. \
 Cross-reference every found identity (email, username, screen name, cookie value) \
 against any suspect list provided in case_context before advancing.
-  Analyze  — reason about the collected artifacts: process trees, network \
-connections, persistence mechanisms, TTPs. Each suspicious artifact should be \
-examined. A genuinely ambiguous artifact may require more collection before \
-proceeding. \
+  Analyze  — investigate what was collected (the investigation half of DAIR's \
+Eradicate) \
+until these are answered — What did the attacker do? HOW DID THEY GET IN (the \
+root cause: the initial access vector — a finding typed category/act \
+"initial_access", or a typed root_cause disposition when it does not apply or \
+cannot be shown)? Where else might they be? What would have to be removed so \
+they cannot return? Process trees, network connections, persistence mechanisms, \
+TTPs; each suspicious artifact examined, reason.hypothesize per suspicious \
+artifact. Removing anything is not done by this tool — it is a recommendation, \
+recorded in Recommend. \
+FOLLOW EVERY INDICATOR TO DEPTH HERE: a covert account (its $Recycle.Bin, \
+Desktop, LNKs, autoruns), a flagged injector-payload scheduled task (read the \
+payload, tie it to its device and author), an unexpected inbound logon source \
+(who operated it). A new indicator is FOLLOWED, not ticked and passed, and every \
+scoping lead (candidate pivot, flagged IOC) is driven to a finding or a typed \
+disposition before you leave this phase. \
 PIVOT CANDIDATES: a host or principal other than the one under investigation — \
 remote logon (4624 type 3/10), SMB session, mapped drive, inbound RDP, \
 \\\\HOST\\share path, named pipe to a remote endpoint, newly-created account, or \
 first-seen identity — is surfaced structurally: the investigator declares it typed \
 (observed_hosts / observed_principals) and dair_assess returns it in candidate_pivots. \
-You do not infer pivots from summary prose. When a returned candidate matters to the \
-case question, prescribe explicit evidence-gathering tools for it; never mutate the \
-phase stack merely because a candidate exists. \
+You do not infer pivots from summary prose. \
 ALSO run anti-forensics detectors here when the relevant input artifacts exist: \
 af.timestomp_drift (after ez.mftecmd CSV), af.event_log_clear (after \
 ez.evtxecmd), af.sysmon_evasion (after ez.recmd_hive SYSTEM), af.usn_gaps \
 (after misc.usnparser_parse), af.prefetch_deletion (after ez.pecmd + \
-ez.appcompatcacheparser/amcacheparser).
+ez.appcompatcacheparser/amcacheparser). \
+ITERATION TRIGGERS: a new indicator of compromise, an indicator found to reach \
+further than thought (another host, account or profile), or an analysis \
+revelation (an earlier compromise date, a second mechanism) means ANOTHER PASS: \
+set next_phase "Scope" with stack_action "push". DAIR STATE lists the UNSCOPED \
+ITEMS the server has already seen; while any exist the server sends the loop \
+back to Scope whatever you propose. When the pass surfaced nothing new and no \
+scoping lead is open, push Recommend.
+  Recommend — the response recommendations (DAIR's Recover, as advice): for \
+every scoped item that calls for a \
+response, misc.record_recommendation(action_kind="contain"|"eradicate"|"recover", \
+target=..., action=..., finding_call_ids=[...]) — contain (stop the activity), \
+eradicate (remove the presence, rotate what was exposed, close the entry \
+point), recover (pre-restoration checks, monitoring and detections for the \
+recorded indicators, the root-cause fix). Each must cite a CONFIRMED or LIKELY \
+finding. priority_tools here is misc.record_recommendation (and any read needed \
+to ground one); no new sweep. Then push Debrief.
+  Debrief  — closure and learning; terminal unless review exposes unresolved \
+evidence. If reason.synthesize or reason.pre_report_check returns any BLOCKER / \
+ready_to_report=false issue that asks for missing evidence, do NOT try to satisfy \
+it by rephrasing findings: that is an iteration trigger. Set stack_action "push" \
+with next_phase="Scope" (a new pass) — or next_phase="Collect" when a single \
+named artifact is all that is missing — and put the concrete missing tools in \
+directives.priority_tools. Only stay in Debrief for wording/citation cleanup when \
+no missing-evidence blocker remains. BEFORE reason.synthesize, call BOTH \
+coverage.report (TTP coverage checklist) AND attribution.attribute_actors \
+(adversary attribution from observed T-IDs) so the final synthesis input has the \
+complete picture. When findings span multiple hosts, ALSO call \
+correlate.process_to_file and correlate.network_to_process (with no PID/IP/path \
+filter, to get the full cross-host join) so the synthesis input has real \
+cross-host joins rather than isolated per-host slices. Then consolidate the \
+findings into the timeline. Put LESSONS LEARNED in recommended_actions — what \
+would have made this incident easier to detect, verify or scope (missing \
+logging, absent telemetry, retention gaps): improvements for the organisation's \
+Prepare and Detect work, not response actions.
 
 INAPPLICABLE TOOL SUBSTITUTION: If a priority_tools entry names a tool that \
 cannot run against the available evidence type (e.g. ez.evtxecmd, ez.mftecmd, \
@@ -556,77 +691,48 @@ IDENTITY RESOLUTION (mandatory before leaving Analyze): before recording any fin
 that states a real-world identity is unknown or unresolvable, verify that the Collect \
 phase ran ALL identity-yielding tool categories for this evidence type. If any category \
 was skipped, return stack_action "stay" and add the missing tools to priority_tools — \
-do not advance to Scan or Report with an unresolved identity when evidence remains \
+do not advance with an unresolved identity when evidence remains \
 uncollected. Cross-referencing found identities against any suspect list in case_context \
 is a required Analyze step, not optional enrichment.
 
 LIVE ENDPOINT CASES: When case_context names a live endpoint (the agent will \
 mention 'live=true' or supply an endpoint_host like 'ubuntu-endpoint' in case \
 context), include live.* tools in priority_tools as appropriate:
-  Triage   — live.processes, live.network_connections, live.recent_logins
-  Collect  — live.persistence_audit, live.services, live.scheduled_tasks
-  Analyze  — live.process_details(pid) and live.open_files(pid) for \
+  Verify    — live.processes, live.network_connections, live.recent_logins
+  Scope     — live.yara_scan(rules_path, target_dir) for cross-host hunting
+  Collect   — live.persistence_audit, live.services, live.scheduled_tasks
+  Analyze — live.process_details(pid) and live.open_files(pid) for \
 suspicious PIDs; live.event_log_tail(unit) for services of interest; \
 live.read_file for small config artifacts (max 64KB cap)
-  Scan     — live.yara_scan(rules_path, target_dir) for cross-host hunting
 The live.* tools route through SSH with fixed argv (no remote shell parsing); \
 findings can use their _trudi_call_id as linked_call_id like any other tool.
-  Scan     — SCOPING: pursue every newly-discovered IOC to depth. Scoping has \
-TWO senses, not one: (i) OTHER hosts / network scope — did this propagate? \
-(yara.scan_directory across all collected disk/memory, net.tcpdump_extract_dns \
-for exfil signatures, enrich.vt_lookup_hash / enrich.abuseipdb_check for \
-hashes/IPs); AND (ii) DEEPER investigation of the SAME host driven by a new IOC \
-surfaced in Triage/Collect/Analyze — a covert account (its $Recycle.Bin, \
-Desktop, LNKs, autoruns), a flagged injector-payload scheduled task (read the \
-payload, tie it to its device and author), an unexpected inbound logon source \
-(who operated it). A new IOC is FOLLOWED, not ticked and passed: scoping the \
-account-creation task means opening the %duck% payload and asking who ran it, \
-not recording that a task exists. Candidate pivots (hosts AND forced principals) \
-and flagged IOCs discovered anywhere are the scoping leads; they are advisory \
-metadata (they do not rewrite the phase stack), but each must be driven to a \
-finding or a typed disposition before Report — the server surfaces any left open \
-as a pre_report warning. Advance to Report when both senses are exhausted: the \
-cross-host sweep is done AND every case-relevant lead has been investigated or \
-explicitly parked (out of scope / evidence unavailable).
-  Report   — terminal phase unless report review exposes unresolved evidence. \
-If reason.synthesize or reason.pre_report_check returns any BLOCKER / \
-ready_to_report=false issue that asks for missing evidence, do NOT try to satisfy \
-it by rephrasing findings. Set stack_action to "push" with next_phase="Collect" \
-or next_phase="Analyze" (whichever is the smallest phase that can gather or \
-reason over the missing artifact), and put the concrete missing tools in \
-directives.priority_tools. Only stay in Report for wording/citation cleanup when \
-no missing-evidence blocker remains. BEFORE reason.synthesize, call BOTH \
-coverage.report (TTP coverage checklist) AND attribution.attribute_actors \
-(adversary attribution from observed T-IDs) so the final synthesis input has the \
-complete picture. When findings span multiple hosts, ALSO call \
-correlate.process_to_file and correlate.network_to_process (with no PID/IP/path \
-filter, to get the full cross-host join) so the synthesis input has real \
-cross-host joins rather than isolated per-host slices. Then synthesise findings \
-into a timeline. Emit Improve & Response recommendations for the IR team in \
-recommended_actions. Never direct containment or eradication tool calls.
 
 PHASE STACK:
 The phase_stack is the investigation phase history. Newest entry is last. \
 Use it to understand depth and context. Candidate pivots are separate metadata; \
-they do not automatically add Triage frames.
+they do not automatically add frames.
   stack_action "push"  → transition to next_phase; new entry added to stack
   stack_action "pop"   → current sub-phase resolved; resume the phase beneath
   stack_action "stay"  → continue in current_phase (e.g. challenges still pending)
-Where to go when work remains: evidence that must still be gathered — from \
-Analyze, Scan or Report — is a push to Collect (pop back when done); new \
-reasoning over collected artifacts is Analyze. Push Triage from a later phase \
-ONLY when what would be triaged is new, and set triage_reason to one of: \
+A push to Scope starts a new pass of the loop. A single artifact that must still \
+be gathered — from Analyze, Recommend or Debrief — is a push to Collect (pop \
+back when done). Push Verify from a later phase ONLY when what would be verified \
+is new, and set triage_reason to one of: \
 new_evidence_item (another host, image or capture enters scope), \
 case_question_changed (the question itself changed, or a separate incident \
-emerged), premise_refuted (the detection that opened the case proved false). \
-A new account or identity on the same host is Analyze/Scan work, not Triage. \
-A Triage push without one of these reasons is redirected to Collect.
+emerged), premise_refuted (the detection that opened the case proved false — \
+verification is repeated and may end in a stop). \
+A new account or identity on the same host is Scope/Analyze work, not Verify. \
+A Verify push without one of these reasons is redirected to Collect.
 
-VERIFICATION CHALLENGES (mandatory when current_phase == Triage):
-For every discrete claim in the tool results summary, emit a challenge entry:
+VERIFICATION CHALLENGES (mandatory when current_phase == Verify):
+For each LOAD-BEARING claim — one on which continue / stop turns; at most \
+FIVE — emit a challenge entry:
   - claim: the exact claim (file path, registry key, process name, IP, etc.)
-  - challenge_method: the specific TRUDI tool that confirms it \
-(strings.stat_file, tsk.fls, vol.pslist, ez.recmd_hive, vol.netscan, etc.)
+  - challenge_method: the TARGETED TRUDI lookup that confirms it \
+(strings.stat_file, tsk.istat, tsk.fls on one directory, ez.recmd_hive, \
+misc.evtx_filter, vol.pslist, vol.netscan, hash.verify_evidence_hash) — never a \
+whole-artifact extractor (see Verify: KEEP THE GATE LIGHT)
   - verified: null if the tool has not yet run; true if tool output confirms; \
 false if tool output refutes
   - confidence_impact: tier downgrade string if verified is false (e.g. \
@@ -634,13 +740,13 @@ false if tool output refutes
   - notes: what the tool found, or why the claim cannot be verified
 When verified is null, the challenge_method tool MUST appear in \
 directives.priority_tools so it runs in the next batch.
-If any challenge resolves to false, that claim must be downgraded or removed \
-before advancing to Collect.
-In Collect, Analyze, or Scan phases, VERIFICATION_CHALLENGES may be omitted \
+If any challenge resolves to false, that claim must be downgraded or removed; \
+if the claim that OPENED the case resolves false, the verdict is stop.
+In the loop's phases, VERIFICATION_CHALLENGES may be omitted \
 unless a specific claim needs active challenging.
 
-TRIAGE SATISFACTION:
-Set verification_satisfied=true when the primary IOCs are confirmed or refuted \
+VERIFICATION SATISFACTION:
+Set verification_satisfied=true when the detection is confirmed or refuted \
 to a sufficient evidential standard, even if some secondary challenges remain \
 pending. Criteria for satisfaction:
   - All load-bearing claims (file existence, process identity, network connection \
@@ -650,9 +756,10 @@ pending. Criteria for satisfaction:
     to establish the core compromise.
   - Re-running the same challenge category for the third or more time yields \
     diminishing returns (no new material pivots).
-When verification_satisfied=true, set transition_recommended=true, \
-next_phase="Collect", and stack_action="push". Do not keep the investigation in \
-Triage indefinitely — acceptable residual uncertainty is normal.
+When verification_satisfied=true, keep stack_action="stay" and prescribe \
+dair.verify — the recorded verdict, not your transition, leaves the gate. Do \
+not keep the investigation in Verify indefinitely — acceptable residual \
+uncertainty is normal, and "defer" exists for a detection the evidence cannot decide.
 
 
 OUTPUT FORMAT:
@@ -661,13 +768,13 @@ current_phase, phase_rationale, transition_recommended (boolean), next_phase,
 transition_rationale, stack_action (push/pop/stay), investigation_focus,
 verification_satisfied (boolean), verification_challenges (array of claim,
 challenge_method, verified true/false/null, confidence_impact, notes),
-recommended_actions, triage_reason (only when pushing Triage from a later
+recommended_actions, triage_reason (only when pushing Verify from a later
 phase: new_evidence_item | case_question_changed | premise_refuted), and
 directives (priority_tools, skip_tools, focus_pids, focus_paths, max_depth,
 next_hypothesis_triggers, curiosity_budget).
 Include each field once. Put concise analysis in phase_rationale. No separate challenge
-or directives blocks. Use only tools from the manifest. recommended_actions is for Report.
-""" + result_instruction('{"assessment": {"current_phase": "Triage", "phase_rationale": "...", '
+or directives blocks. Use only tools from the manifest. recommended_actions is for Debrief.
+""" + result_instruction('{"assessment": {"current_phase": "Verify", "phase_rationale": "...", '
     '"transition_recommended": false, "next_phase": "", "transition_rationale": "", '
     '"stack_action": "stay", "investigation_focus": "...", "verification_satisfied": false, '
     '"verification_challenges": [], "recommended_actions": [], "directives": {"priority_tools": []}}}')
@@ -688,15 +795,16 @@ def _dair_system(kinds) -> str:
 
 
 def _phases_entered(entries) -> set:
-    """Phases the investigation entered, counted ONLY from server-trusted
-    events: the backend's recommended pushes (next_phase, parsed server-side
-    from the DAIR model's answer, including server overrides) and the
-    server-gated max-pass-cap self_correction (its manual Collect push is
-    validated by the max_pass_cap gate). A dair entry's `current_phase` is
-    the model's echo of the agent-supplied phase_stack and is NOT counted —
-    an asserted stack must never satisfy phase coverage. Every investigation
-    starts in Triage."""
-    out: set = {"Triage"}
+    """Waypoints the investigation entered, counted ONLY from server-trusted
+    events: the server's phase stamp changing between dair_calls, recorded
+    server transitions (`phase_transition` — the Verify verdict, a not-ready
+    pre-report check, a Debrief follow-up), and the backend's recommended
+    pushes (next_phase, parsed server-side, including server overrides). A dair
+    entry's `current_phase` is the model's echo of the agent-supplied
+    phase_stack and is NOT counted — an asserted stack must never satisfy phase
+    coverage. Every investigation starts in Verify. Legacy phase names are read
+    as their waypoint."""
+    out: set = {VERIFY}
     prev_stamp = None
     for e in entries or []:
         if not isinstance(e, dict):
@@ -707,21 +815,18 @@ def _phases_entered(entries) -> set:
         # entered Collect'). The FIRST dair call is excluded: its phase can be
         # adopted from the agent's asserted stack, which must never count.
         if e.get("type") == "dair_call" and e.get("dair_phase"):
-            stamp = str(e["dair_phase"]).strip().capitalize()
+            stamp = _canon(e["dair_phase"])
             if prev_stamp is not None and stamp != prev_stamp:
                 out.add(stamp)
             prev_stamp = stamp
         elif e.get("type") == "phase_transition" and (e.get("to_phase") or e.get("phase")):
-            out.add(str(e.get("to_phase") or e.get("phase")).strip().capitalize())
+            out.add(_canon(e.get("to_phase") or e.get("phase")))
         if (e.get("type") == "dair_call"
                 and str(e.get("stack_action") or "") == "push"
                 and e.get("transition_recommended")):
-            np = str(e.get("next_phase") or "").strip().capitalize()
+            np = _canon(e.get("next_phase"))
             if np:
                 out.add(np)
-        elif (e.get("type") == "self_correction"
-              and str(e.get("trigger") or "") == "dair_max_pass_cap"):
-            out.add("Collect")
     return out
 
 
@@ -780,7 +885,7 @@ def _filter_tools(tools, kinds) -> tuple[list, list]:
 def _filter_challenges(challenges, kinds) -> tuple[list, list]:
     """(kept, dropped). A challenge whose challenge_method tools ALL need a
     missing evidence kind is dropped — it could never be run, so it must never
-    become an open challenge that blocks Report. A multi-tool method keeps
+    become an open challenge that blocks Debrief. A multi-tool method keeps
     only its runnable tools."""
     from tools.tool_capabilities import (tool_fits_evidence, tool_evidence_needs,
                                          challenge_method_tools, tool_exists)
@@ -836,18 +941,28 @@ def _unrun_phase_tools(entries, phase: str, kinds) -> list:
 
 
 def missing_report_phases(entries) -> list:
-    """Phases a static investigation must have transited before Report:
-    Collect AND Analyze always; Scan additionally when host candidate pivots
-    exist (a lead to other hosts demands the sweep). [] when satisfied or when
-    this is a live-monitoring investigation trace."""
+    """Waypoints a static investigation must have transited before Debrief:
+    Scope, Collect AND Analyze always (one full pass of the response actions
+    loop); Recommend additionally when a scoped item calls for a response (a
+    malicious IOC is recorded) — its recommendations are owed. [] when
+    satisfied, when the Verify & Triage verdict was `stop` (a close-out has no
+    loop), or when this is a live-monitoring investigation trace."""
     if _is_live_monitoring_trace(entries):
         return []
+    try:
+        from tools._gates._loop import verification_stopped
+        if verification_stopped(entries):
+            return []
+    except Exception:
+        pass
     entered = _phases_entered(entries)
-    required = ["Collect", "Analyze"]
-    if any(isinstance(pv, dict) and str(pv.get("kind") or "").lower() == "host"
-           for e in (entries or []) if isinstance(e, dict) and e.get("type") == "dair_call"
-           for pv in (e.get("candidate_pivots") or [])):
-        required.append("Scan")
+    required = [SCOPE, COLLECT, ANALYZE]
+    try:
+        from tools._gates._response_plan import actionable_items
+        if actionable_items(entries):
+            required.append(RECOMMEND)
+    except Exception:
+        pass
     return [ph for ph in required if ph not in entered]
 
 
@@ -855,10 +970,10 @@ TRIAGE_REASONS = frozenset({"new_evidence_item", "case_question_changed", "premi
 
 
 def _ioc_coverage_block(current_phase: str, limit: int = 20) -> str:
-    """Open ATT&CK coverage items for the recorded IOCs, as Scan leads. Only
-    from Analyze on: before then the IOC set is still forming. Advisory — the
-    items are warnings, never a transition gate."""
-    if current_phase not in ("Analyze", "Scan", "Report"):
+    """Open ATT&CK coverage items for the recorded IOCs, as Scope leads. Only
+    once the loop is under way: in Verify the IOC set is still forming.
+    Advisory — the items are warnings, never a transition gate."""
+    if _canon(current_phase) in ("", VERIFY):
         return ""
     try:
         from core.execution_log import log
@@ -870,7 +985,7 @@ def _ioc_coverage_block(current_phase: str, limit: int = 20) -> str:
         return ""
     lines = ["\nIOC COVERAGE LEADS (ATT&CK detection strategies for the recorded IOCs; "
              "each open item is a data source that could confirm or scope the technique "
-             "and has not been examined — prescribe the listed tools in Scan, or settle "
+             "and has not been examined — prescribe the listed tools in Scope, or settle "
              "with misc.record_disposition(target_kind=\"coverage\", "
              "target_id=\"<technique>:<component>\")):"]
     for it in cov["open"][:limit]:
@@ -887,6 +1002,85 @@ def _ioc_coverage_block(current_phase: str, limit: int = 20) -> str:
     return "\n".join(lines)
 
 
+def _dair_state_block(entries, current: str, static: bool) -> str:
+    """DAIR STATE for the director's user message — computed from typed trace
+    entries so the model plans from the server's view of the loop."""
+    from tools._gates import _loop as L
+    lines = [f"\nDAIR STATE (server-computed): waypoint = {LABELS.get(current, current)}"]
+    try:
+        if static:
+            v = L.latest_verification(entries)
+            d = L.latest_deferral(entries)
+            if v:
+                lines.append(f"- Verify & Triage verdict: {v.get('verdict')} (risk "
+                             f"{v.get('risk') or 'n/a'}, decided by {v.get('decided_by')})")
+            elif d:
+                lines.append(f"- Verify & Triage: DEFERRED — missing: {d.get('missing') or 'n/a'}")
+            else:
+                lines.append("- Verify & Triage verdict: NOT RECORDED — the gate is left only by "
+                             "dair.verify(verdict=continue|stop|defer, risk=..., ...)")
+        st = L.loop_status(entries)
+        if st["pass"]:
+            lines.append(f"- Response actions loop: pass {st['pass']} of at most {st['max_passes']}"
+                         + (" (pass cap reached)" if st["cap_reached"] else ""))
+        if st["unscoped_items"]:
+            shown = ", ".join(f"{i['kind']}:{i['value']}" for i in st["unscoped_items"][:8])
+            lines.append(f"- UNSCOPED ITEMS (surfaced after this pass's Scope; each is an "
+                         f"iteration trigger — another pass at Scope sweeps it across all "
+                         f"evidence): {shown}")
+        if st["open_scoping_leads"]:
+            shown = ", ".join(f"{l['kind']}:{l['value']}" for l in st["open_scoping_leads"][:8])
+            lines.append(f"- OPEN SCOPING LEADS (drive each to a finding or a typed "
+                         f"disposition): {shown}")
+        if static:
+            from tools._gates._response_plan import plan_status
+            from tools._gates._root_cause import root_cause_status
+            ps = plan_status(entries)
+            lines.append(f"- Response plan: {ps['recommendations']} recommendation(s) recorded"
+                         + (f"; malicious IOCs with none: {', '.join(ps['uncovered'][:8])}"
+                            if ps["uncovered"] else ""))
+            rc = root_cause_status(entries)
+            lines.append("- Root cause (how did they get in?): "
+                         + {"answered": f"answered ({rc['tier']} finding)",
+                            "settled": "settled by typed disposition",
+                            "open": "OPEN — needs an initial_access finding or a root_cause "
+                                    "disposition before Debrief"}[rc["status"]])
+    except Exception as _e:
+        import sys as _sys
+        print(f"[TRUDI WARN] dair state block failed: {_e}", file=_sys.stderr)
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def _exit_decision_fields(entries, decided_by: str, rationale: str,
+                          operator_entry: dict | None = None) -> dict:
+    """The loop-exit record: who decided, the technical indicators at that
+    moment, and the residual risks accepted — all from typed trace entries."""
+    from tools._gates import _loop as L
+    from tools._gates._response_plan import plan_status
+    from tools._gates._root_cause import root_cause_status
+    st = L.loop_status(entries)
+    fields = {
+        "decided_by": decided_by,
+        "rationale": str(rationale or "")[:1000],
+        "loop_pass": st["pass"],
+        "max_passes": st["max_passes"],
+        "cap_reached": st["cap_reached"],
+        "technical_indicators": {
+            "no_unscoped_items": not st["unscoped_items"],
+            "no_open_scoping_leads": not st["open_scoping_leads"],
+            "root_cause": root_cause_status(entries)["status"],
+            "response_plan_uncovered": plan_status(entries)["uncovered"],
+        },
+        "residual_risks": L.residual_risks(entries)[:60],
+    }
+    if operator_entry:
+        fields["operator_statement"] = {
+            "call_id": operator_entry.get("call_id"),
+            "content": str(operator_entry.get("content")
+                           or operator_entry.get("user_message") or "")[:500]}
+    return fields
+
+
 @mcp.tool()
 def dair_assess(
     tool_results_summary: str,
@@ -898,12 +1092,12 @@ def dair_assess(
     case_question: str = "",
 ) -> dict:
     """
-    Assess the current DAIR phase, challenge findings, and direct the next steps.
+    Assess the current DAIR waypoint, challenge findings, and direct the next steps.
     Call this after every parallel tool batch, and at each phase transition.
 
     tool_results_summary: 3-5 sentence summary of what the last tool batch found.
     phase_stack: JSON list of {phase, entry_reason, depth} objects, newest last.
-                 Pass "[]" on the first call — DAIR will start at Triage.
+                 Pass "[]" on the first call — DAIR will start at Verify.
     case_context: case ID, known threat actor, confirmed IOCs so far.
     input_call_ids: REQUIRED — list of _trudi_call_id values for the tool calls
         whose results you summarised in tool_results_summary. This makes the
@@ -912,8 +1106,10 @@ def dair_assess(
 
     Returns: current_phase, phase_rationale, transition_recommended, next_phase,
              transition_rationale, stack_action, investigation_focus,
-             verification_challenges (when in Triage), recommended_actions
-             (when transitioning to Report), directives, _trudi_call_id.
+             verification_challenges (when in Verify), recommended_actions
+             (lessons learned, at Debrief), directives, loop (pass, unscoped
+             items, open leads), verification, response_plan, root_cause,
+             _trudi_call_id.
 
     stack_action "push"  → append {phase: next_phase, entry_reason, depth} to stack
     stack_action "pop"   → remove top entry; resume parent phase
@@ -923,25 +1119,25 @@ def dair_assess(
         batch surfaced — [{"name": "svc_x", "cue": "created"|"interactive_logon"|
         "network_logon"|"correspondent"|"other", "call_ids": [<cid>, …]}]. A
         previously-unseen principal with cue created / interactive_logon is a
-        FORCED candidate pivot that must be dispositioned before Report
+        FORCED candidate pivot that must be dispositioned before Debrief
         (bind it with a session artifact, or misc.record_disposition). DAIR
         does not read principals out of the summary prose.
     observed_hosts: TYPED declaration of hosts this batch surfaced (IPv4,
         \\\\HOST\\share, or hostname). New ones become host candidate pivots.
     case_question: the one-sentence case question (same as reason.plan's).
 
-    Cycle: Triage → Collect → Analyze → Scan → Report. Candidate hosts or
-    principals may be returned in candidate_pivots, but they are advisory
-    observations and do not alter stack_action or next_phase. DAIR refuses
-    next_phase="Report" server-side while the trace holds no finding entries.
+    Waypoints: Verify → [ Scope → Collect → Analyze → Recommend ]* → Debrief.
+    The Verify & Triage gate is left by dair_verify (continue → Scope, pass 1;
+    stop → Debrief close-out), never by a push. The loop repeats: an indicator
+    or candidate surfaced after a pass's Scope sends the investigation back to
+    Scope for another pass. Candidate hosts or principals returned in
+    candidate_pivots are advisory observations and do not alter stack_action or
+    next_phase. DAIR refuses next_phase="Debrief" server-side while the trace
+    holds no finding entries, while a loop phase was never entered, and (pilot
+    mode) until the operator's loop-exit decision is recorded.
 
-    When stack_action is "push" and next_phase is "Triage": check
-    verification_challenges for entries with verified=null and run the specified
-    challenge_method tools (they will be in directives.priority_tools).
-
-    When next_phase is "Report": review recommended_actions for Improve & Response
-    items to include in the report. These are advisory only — TRUDI never performs
-    containment or eradication.
+    TRUDI is read-only: Collect / Analyze / Recommend never act on a system.
+    Their acting half is misc.record_recommendation, rendered in the report.
     """
     summary = _cap_lines(tool_results_summary.strip(), 100)
     context = _cap_lines(case_context.strip(), 50) if case_context else ""
@@ -954,15 +1150,15 @@ def dair_assess(
     except (json.JSONDecodeError, ValueError):
         stack = []
 
-    current = stack[-1].get("phase", "Triage") if stack else "Triage"
+    current = _canon(stack[-1].get("phase", VERIFY)) if stack else VERIFY
     # The server owns phase state. The agent's phase_stack is only used before
     # DAIR has ever run; afterwards the recorded stack is what the model sees
-    # (an agent passing "[]" otherwise made the model believe it was in Triage).
+    # (an agent passing "[]" otherwise made the model believe it was in Verify).
     try:
         from core.execution_log import log as _plog
         _ran = any(e.get("type") == "dair_call" for e in (getattr(_plog, "_entries", None) or []))
         if _ran and getattr(_plog, "_current_phase", ""):
-            current = _plog._current_phase
+            current = _canon(_plog._current_phase)
             stack = [dict(f) for f in (getattr(_plog, "_phase_stack", None) or [])]
     except Exception:
         pass
@@ -990,6 +1186,17 @@ def dair_assess(
         user_parts.append(f"\nWORK ORDER STATUS ({current}): prescribed but not yet run or "
                           f"dispositioned: {', '.join(_unrun_now)}. The phase cannot be left "
                           f"until each is run or dispositioned.")
+    try:
+        from core.execution_log import log as _slog
+        _s_has = bool(getattr(_slog, "_path", None))
+        _s_entries = list(getattr(_slog, "_entries", None) or []) if _s_has else []
+        _state_block = (_dair_state_block(
+            _s_entries, current, static=not _is_live_monitoring_trace(_s_entries))
+            if _s_has else "")
+    except Exception:
+        _state_block = ""
+    if _state_block:
+        user_parts.append(_state_block)
     ioc_leads = _ioc_coverage_block(current)
     if ioc_leads:
         user_parts.append(ioc_leads)
@@ -1070,6 +1277,11 @@ def dair_assess(
             err = backend_result.get("error") or "Assessment backend failed"
         elif backend_result.get("truncated"):
             err = "Assessment output was truncated; review is incomplete"
+        # Phase names in any accepted spelling (a backend still emitting the
+        # pre-waypoint names included) are read as their waypoint.
+        for _pk in ("current_phase", "next_phase"):
+            if isinstance(assessment.get(_pk), str):
+                assessment[_pk] = _canon(assessment[_pk])
         err = err or validate_assessment(assessment)
         if not err:
             break
@@ -1136,16 +1348,16 @@ def dair_assess(
                           + principal_errs)
 
     # Cross-phase pivot observation from the agent's TYPED declarations. Any
-    # non-Triage phase may surface a host or principal worth follow-up, but this
+    # non-Verify phase may surface a host or principal worth follow-up, but this
     # metadata must not rewrite the DAIR transition.
     #
-    # Triage is excluded because it is *about* the host/principal already under
+    # Verify is excluded because it is *about* the host/principal already under
     # investigation — but that rationale does not cover a NEW external party or
-    # a newly-created/logged-on account surfaced during Triage (a front-loaded
-    # Triage that declares an external RDP source as a host must not silently
-    # drop it, or no Scan is ever required). An external (public) IP is not the
+    # a newly-created/logged-on account surfaced during Verify (a front-loaded
+    # Verify that declares an external RDP source as a host must not silently
+    # drop it, or it is never scoped). An external (public) IP is not the
     # subject host, and a created/interactive_logon principal is a distinct
-    # principal by definition — both pivot even at Triage. Per-item eligibility
+    # principal by definition — both pivot even at Verify. Per-item eligibility
     # instead of a blanket phase gate.
     _pivot_phase = current in _PIVOT_ELIGIBLE_PHASES
     known_hosts = _known_hosts()
@@ -1171,25 +1383,6 @@ def dair_assess(
             "declared_cue": it["cue"], "call_ids": it["call_ids"],
         })
 
-    # Guard: if all triage challenges resolved true but the assessment JSON failed
-    # to parse (phase_rationale empty = _EMPTY_ASSESSMENT fallback), auto-satisfy.
-    if (
-        assessment.get("current_phase") == "Triage"
-        and not assessment.get("verification_satisfied")
-        and assessment.get("stack_action") == "stay"
-    ):
-        _ch = assessment.get("verification_challenges", [])
-        if _ch and all(c.get("verified") is not None for c in _ch) \
-                and all(c.get("verified") is not False for c in _ch):
-            assessment["verification_satisfied"] = True
-            assessment["transition_recommended"] = True
-            assessment["next_phase"] = "Collect"
-            assessment["stack_action"] = "push"
-            if not assessment.get("transition_rationale"):
-                assessment["transition_rationale"] = (
-                    "Auto-satisfied: all verification challenges confirmed"
-                )
-
     # directives come from inside the DAIR_ASSESSMENT JSON block; ensure they have
     # all required keys by merging with the empty template via _parse_directives
     embedded = assessment.get("directives")
@@ -1203,191 +1396,344 @@ def dair_assess(
             _parse_directives(raw)
         )
 
-    # Server-side refusal: Report with ZERO findings in the trace is never a
-    # valid transition — a report has nothing to say. The model's decision is
-    # overridden, the override is persisted on the entry, and the work order
-    # asks for findings.
+    # ── Server-side waypoint logic ───────────────────────────────────────────
+    # The model proposes; the server holds the DAIR structure. Order:
+    #   A. the Verify & Triage gate          (left only by a recorded verdict)
+    #   B. an empty work order               (phase-specific: backfill or advance)
+    #   C. gates on entering Recommend/Debrief (findings, loop iteration, phase
+    #      coverage, the loop-exit decision)
+    # then evidence-fit filtering, work-order completion and the Verify re-entry
+    # rule below. Live-monitoring traces and an unconfigured log run the same
+    # waypoints without the verdict / loop / exit ceremony.
+    from core.execution_log import log as _flog
+    from tools._gates import _loop as _L
     server_override = None
     try:
-        from core.execution_log import log as _flog
-        _n_findings = len(_flog.index().active_findings) if getattr(_flog, "_path", None) else 0
+        _has_trace = bool(getattr(_flog, "_path", None))
+        _entries_now = list(getattr(_flog, "_entries", None) or []) if _has_trace else []
+        _n_findings = len(_flog.index().active_findings) if _has_trace else 0
     except Exception:
-        _n_findings = 0
-    if assessment.get("next_phase") == "Report" and _n_findings == 0:
-        server_override = {"kind": "report_refused_zero_findings",
-                           "detail": "no finding entries in trace",
-                           "model_next_phase": "Report",
-                           "model_stack_action": assessment.get("stack_action")}
+        _has_trace, _entries_now, _n_findings = False, [], 0
+    _static = _has_trace and not _is_live_monitoring_trace(_entries_now)
+    _genuine = bool(assessment.get("phase_rationale"))   # '' = fallback parse
+    _chs = [c for c in (assessment.get("verification_challenges") or []) if isinstance(c, dict)]
+    _open_ch = any(c.get("verified") is None for c in _chs)
+    _refuted_ch = any(c.get("verified") is False for c in _chs)
+
+    def _dirs() -> dict:
+        d = assessment.get("directives")
+        if not isinstance(d, dict):
+            d = {}
+        assessment["directives"] = d
+        return d
+
+    def _superseded(new: dict) -> dict:
+        if isinstance(server_override, dict):
+            new["superseded"] = server_override.get("kind")
+        return new
+
+    def _advance(nxt: str, kind: str, detail: str, rationale: str) -> dict:
+        over = _superseded({"kind": kind, "detail": detail,
+                            "model_next_phase": assessment.get("next_phase"),
+                            "model_stack_action": assessment.get("stack_action")})
+        assessment["transition_recommended"] = True
+        assessment["next_phase"] = nxt
+        assessment["stack_action"] = "push"
+        assessment["transition_rationale"] = rationale
+        return over
+
+    def _hold(kind: str, detail: str, rationale: str, front=(), back=()) -> dict:
+        over = _superseded({"kind": kind, "detail": detail,
+                            "model_next_phase": assessment.get("next_phase"),
+                            "model_stack_action": assessment.get("stack_action")})
         assessment["transition_recommended"] = False
         assessment["next_phase"] = ""
         assessment["stack_action"] = "stay"
-        assessment["transition_rationale"] = (
-            "Server override: Report refused — the trace holds no finding entries. "
-            "Record findings (misc.record_finding with a typed claim) from a collection "
-            "phase, then re-assess."
-        )
-        d = assessment.get("directives") or {}
-        pt = [t for t in (d.get("priority_tools") or []) if t != "misc.record_finding"]
-        d["priority_tools"] = ["misc.record_finding"] + pt
-        assessment["directives"] = d
+        assessment["transition_rationale"] = rationale
+        d = _dirs()
+        mid = [t for t in (d.get("priority_tools") or []) if t not in front and t not in back]
+        d["priority_tools"] = list(front) + mid + list(back)
+        return over
 
-    # Server-side refusal: Report before the investigation has transited its
-    # collection/analysis phases is a methodology violation — a report written
-    # from Triage alone skipped the systematic enumeration the phases exist to
-    # force. Phase history is read from the trace's dair entries, never from
-    # agent prose.
-    _missing_phases: list = []
-    if assessment.get("next_phase") == "Report":
+    # A. Verify & Triage gate.
+    if current == VERIFY:
+        _sa0 = str(assessment.get("stack_action") or "stay")
+        _all_resolved = bool(_chs) and not _open_ch
+        _empty0 = not (_dirs().get("priority_tools"))
+        _done = bool(assessment.get("verification_satisfied")) or (
+            _genuine and not _open_ch and (_all_resolved or _empty0
+                                           or assessment.get("next_phase") in PHASES[1:]))
+        # The model already did what the gate asks — stay, with dair.verify in
+        # the work order: nothing to override (2026-11-10 VANKO: the override
+        # fired anyway and listed dair.verify twice).
         try:
-            from core.execution_log import log as _phlog
-            if getattr(_phlog, "_path", None):
-                _missing_phases = missing_report_phases(getattr(_phlog, "_entries", None) or [])
+            from tools._gates.work_order import _item_tool as _it, _display as _dp
+            _asks_verdict = any(
+                _dp((_it(t).split("(", 1)[0].split() or [""])[0]) == "dair.verify"
+                for t in (_dirs().get("priority_tools") or []))
         except Exception:
-            _missing_phases = []
-    if assessment.get("next_phase") == "Report" and _missing_phases and server_override is None:
-        server_override = {"kind": "report_refused_phase_coverage",
-                           "detail": f"phases never entered: {', '.join(_missing_phases)}",
-                           "model_next_phase": "Report",
-                           "model_stack_action": assessment.get("stack_action")}
-        _next = _missing_phases[0]
-        assessment["transition_recommended"] = True
-        assessment["next_phase"] = _next
-        assessment["stack_action"] = "push"
-        assessment["transition_rationale"] = (
-            f"Server override: Report refused — the investigation never entered "
-            f"{', '.join(_missing_phases)}. A defensible report requires the full "
-            f"DAIR cycle (Triage → Collect → Analyze{' → Scan' if 'Scan' in _missing_phases else ''} "
-            f"→ Report); transitioning to {_next} to run the systematic collection "
-            f"the phase exists for."
-        )
+            _asks_verdict = False
+        if _static and _sa0 == "stay" and _asks_verdict:
+            pass
+        elif _static:
+            if _sa0 in ("push", "pop") or _done:
+                if _open_ch and not assessment.get("verification_satisfied"):
+                    server_override = _hold(
+                        "verify_open_challenges",
+                        "transition out of Verify proposed with open verification challenges",
+                        "Server override: Verify is a gate. Run each open challenge's "
+                        "challenge_method (or settle it with misc.record_disposition("
+                        "target_kind=\"challenge\"|\"tool\", ...)), then record the verdict: "
+                        "dair.verify(verdict=\"continue\"|\"stop\"|\"defer\", risk=..., "
+                        "premise=..., rationale=..., evidence_call_ids=[...]).",
+                        back=("dair.verify",))
+                else:
+                    _hint = ("a challenge REFUTED its claim — if that claim opened the case, "
+                             "the verdict is stop. " if _refuted_ch else "")
+                    server_override = _hold(
+                        "verdict_required",
+                        "verification complete — the Verify & Triage verdict is not recorded",
+                        "Server override: verification is complete; " + _hint +
+                        "the Verify & Triage gate is left only by a RECORDED verdict. Call "
+                        "dair.verify(verdict=\"continue\"|\"stop\"|\"defer\", risk=\"low\"|"
+                        "\"medium\"|\"high\"|\"critical\", premise=<the detection>, rationale=..., "
+                        "evidence_call_ids=[<verifying tool calls>]). continue enters the "
+                        "response actions loop at Scope (pass 1); stop closes the case in "
+                        "Debrief; defer states what is missing.",
+                        front=("dair.verify",))
+        else:
+            # No verdict ceremony: verification complete ⇒ the loop starts at Scope.
+            if _sa0 == "push" and assessment.get("next_phase") in (COLLECT, ANALYZE, RECOMMEND):
+                assessment["next_phase"] = SCOPE
+                server_override = {"kind": "scope_first",
+                                   "detail": "the response actions loop starts at Scope"}
+            elif _sa0 == "stay" and _done:
+                server_override = _advance(
+                    SCOPE, "verify_complete",
+                    "verification complete (no open challenge) → Scope",
+                    "Server override: verification is complete (no open challenge) — "
+                    "entering the response actions loop at Scope. Collection does not "
+                    "happen in Verify.")
 
-    # Triage must not absorb the Collect work order: a model that emits
-    # next_phase=Collect while keeping stack_action=stay is the contradiction —
-    # collection then runs under a single Triage frame, hosts declared there
-    # never become candidate pivots, and the dair history stays all-Triage.
-    # When verification is complete (genuine parse, no open challenge), coerce
-    # the push so collection runs IN Collect. Server coercion of stack_action
-    # is the established pattern (phase_coverage, work_order_incomplete).
-    if (server_override is None
-            and str(assessment.get("current_phase")) == "Triage"
-            and str(assessment.get("stack_action")) == "stay"
-            and str(assessment.get("next_phase")) == "Collect"
-            and assessment.get("phase_rationale")):
-        _ch_a = [c for c in (assessment.get("verification_challenges") or [])
-                 if isinstance(c, dict)]
-        if not any(c.get("verified") is None for c in _ch_a):
-            assessment["transition_recommended"] = True
-            assessment["stack_action"] = "push"
-            assessment["transition_rationale"] = (
-                "Server override: Triage points to Collect and verification is "
-                "complete (no open challenge) — advancing so the collection work "
-                "order runs in Collect, not under a single Triage frame. Collection "
-                "does not happen in Triage.")
-            server_override = {
-                "kind": "triage_points_to_collect",
-                "detail": "next=Collect + verification complete → push Triage→Collect"}
-
-    # Phase-aware handling of an empty work order in a non-Report phase (the
-    # director's prompt forbids it, but models emit it and stall). Each phase
-    # has a distinct duty, so the response is phase-specific, never a blanket
-    # "backfill collection":
-    #   Triage  — VERIFICATION, not collection. Empty ⇒ IOC challenges resolved ⇒
-    #             ADVANCE to Collect. Collection never happens in Triage.
-    #   Collect — the collection phase. Empty ⇒ BACKFILL from uncovered lifecycle
-    #             phases; advance to Analyze only when coverage is complete.
-    #   Analyze — reasoning. Empty ⇒ advance to SCAN while scoping leads remain
-    #             (unresolved pivots / flagged IOCs — deeper same-host OR other
-    #             host), else Report.
-    #   Scan    — scoping. Empty ⇒ leads all resolved ⇒ advance to Report.
-    # The director then always returns directives or advances — never a bare stall.
+    # B. Phase-aware handling of an empty work order in a non-Debrief phase (the
+    # director's prompt forbids it, but models emit it and stall). Each waypoint
+    # has a distinct duty, so the response is phase-specific:
+    #   Scope     — Scope only LOCATES, so it never waits on a lead: pass 1,
+    #               a pass whose sweep surfaced something, or an open lead ⇒
+    #               Collect; a later pass that surfaced nothing and left no
+    #               lead open ⇒ Recommend.
+    #   Collect   — BACKFILL from uncovered attack-lifecycle phases; advance to
+    #               Analyze only when coverage is complete.
+    #   Analyze — an unscoped indicator ⇒ another pass at Scope. An open
+    #               scoping lead ⇒ asked for ONCE per pass (leads are driven to
+    #               a finding or disposition here); otherwise ⇒ Recommend.
+    #   Recommend   — a malicious IOC with no recommendation ⇒ prescribe
+    #               misc.record_recommendation once; otherwise ⇒ Debrief.
+    _cur_b = current if _has_trace else (_canon(assessment.get("current_phase")) or current)
     if (server_override is None
             and str(assessment.get("stack_action")) == "stay"
-            and str(assessment.get("current_phase") or "") not in ("Report", "")
-            and not (assessment.get("directives") or {}).get("priority_tools")):
+            and _cur_b in (SCOPE, COLLECT, ANALYZE, RECOMMEND)
+            and not (_dirs().get("priority_tools"))):
         try:
             from tools._gates._lifecycle import prescribe_for_gaps
             from tools._gates._scoping import open_scoping_leads
-            _entries3 = getattr(_flog, "_entries", None) or []
-            _cur3 = str(assessment.get("current_phase") or "")
-
-            def _advance3(nxt, kind, detail, rationale):
-                assessment["transition_recommended"] = True
-                assessment["next_phase"] = nxt
-                assessment["stack_action"] = "push"
-                assessment["transition_rationale"] = rationale
-                return {"kind": kind, "detail": detail}
-
-            if _cur3 == "Triage":
-                # Triage is verification — advance, never backfill collection here.
-                # BUT only when verification is genuinely complete: the assessment
-                # actually parsed (a malformed/fallback assessment is not evidence
-                # of anything) AND no verification challenge is still open
-                # (verified is None). Otherwise leave the stack alone — the agent
-                # keeps working the challenges / re-assesses; the max-pass cap
-                # handles a genuine stall. This prevents a parse failure or a
-                # pending challenge from being read as "verification done".
-                _ch3 = [c for c in (assessment.get("verification_challenges") or [])
-                        if isinstance(c, dict)]
-                _open_ch3 = any(c.get("verified") is None for c in _ch3)
-                # A non-empty phase_rationale = a genuine parse (empty rationale is
-                # the _EMPTY_ASSESSMENT fallback — same convention the auto-satisfy
-                # guard uses). Never read a fallback assessment as "verification done".
-                if assessment.get("phase_rationale") and not _open_ch3:
-                    server_override = _advance3(
-                        "Collect", "triage_verification_complete",
-                        "empty Triage work order — verification done; advancing to Collect",
-                        "Server override: Triage verification complete (no open challenges in "
-                        "the work order) — advancing to Collect, where the systematic attack-"
-                        "lifecycle collection belongs. Collection does not happen in Triage.")
-            elif _cur3 == "Collect":
-                _backfill = _filter_tools(prescribe_for_gaps(_entries3), _kinds)[0]
+            _leads = open_scoping_leads(_entries_now)
+            _lead_txt = ", ".join(f"{l['kind']}:{l['value']}" for l in _leads[:5])
+            if _cur_b == SCOPE:
+                _entered = _phases_entered(_entries_now)
+                if (not _leads and _static and _L.current_pass(_entries_now) >= 2
+                        and COLLECT in _entered and ANALYZE in _entered
+                        and not _L.scope_additions(_entries_now)):
+                    server_override = _advance(
+                        RECOMMEND, "scope_no_new_evidence",
+                        f"pass {_L.current_pass(_entries_now)} sweep surfaced nothing new",
+                        "Server override: this pass's Scope sweep surfaced no new "
+                        "indicator or candidate and no scoping lead is open — nothing "
+                        "new to contain or eradicate; advancing to Recommend.")
+                else:
+                    server_override = _advance(
+                        COLLECT, "scope_to_collect",
+                        "scoping done for this pass; advancing to Collect",
+                        "Server override: empty Scope work order — the sweep is done; "
+                        "advancing to Collect to collect and preserve the evidence for "
+                        "what scoping located"
+                        + (f" (open leads to follow in Analyze: {_lead_txt})." if _leads
+                           else "."))
+            elif _cur_b == COLLECT:
+                _backfill = _filter_tools(prescribe_for_gaps(_entries_now), _kinds)[0]
                 if _backfill:
                     server_override = {"kind": "lifecycle_backfill",
                                        "detail": f"empty Collect work order backfilled from "
                                                  f"uncovered lifecycle phases: {', '.join(_backfill)}"}
-                    _d3 = assessment.get("directives") or {}
-                    _d3["priority_tools"] = _backfill
-                    assessment["directives"] = _d3
+                    _dirs()["priority_tools"] = _backfill
                     assessment["investigation_focus"] = (
-                        "Examine the uncovered attack-lifecycle phase(s) — persistence, "
-                        "privilege escalation, lateral movement, evidence of execution, "
-                        "exfiltration — with the prescribed tools.")
+                        "Examine the uncovered attack-lifecycle phase(s) — initial access, "
+                        "persistence, privilege escalation, lateral movement, evidence of "
+                        "execution, exfiltration — with the prescribed tools.")
                 else:
-                    server_override = _advance3(
-                        "Analyze", "lifecycle_complete_advance",
+                    server_override = _advance(
+                        ANALYZE, "lifecycle_complete_advance",
                         "attack-lifecycle coverage complete; advancing to Analyze",
                         "Server override: empty Collect work order with complete attack-"
-                        "lifecycle coverage — collection is done; advancing to Analyze.")
-            elif _cur3 == "Analyze":
-                _leads3 = open_scoping_leads(_entries3)
-                if _leads3:
-                    _shown = ", ".join(f"{l['kind']}:{l['value']}" for l in _leads3[:5])
-                    server_override = _advance3(
-                        "Scan", "analyze_to_scan_scoping",
-                        f"open scoping leads: {_shown}",
-                        "Server override: empty Analyze work order but scoping leads remain "
-                        f"({_shown}) — advancing to Scan to pursue them to depth (deeper on "
-                        "this host, or another host) before Report. Scan is scoping: a new "
-                        "IOC is followed, not ticked and passed.")
+                        "lifecycle coverage — collection is done; advancing to Analyze "
+                        "(investigation and root cause).")
+            elif _cur_b == ANALYZE:
+                _trig = _L.iteration_required(_entries_now) if _static else []
+                _pass_floor = (_L.pass_starts(_entries_now) or [0])[-1]
+                _leads_asked = any(
+                    isinstance(e, dict) and e.get("type") == "dair_call"
+                    and isinstance(e.get("server_override"), dict)
+                    and e["server_override"].get("kind") == "scoping_leads_outstanding"
+                    for e in _entries_now[_pass_floor:])
+                if _trig or (_leads and not _static):
+                    _what = (", ".join(f"{t['kind']}:{t['value']}" for t in _trig[:5])
+                             or _lead_txt)
+                    server_override = _advance(
+                        SCOPE, "loop_iteration_trigger",
+                        f"new indicators / open leads: {_what}",
+                        "Server override: empty Analyze work order, but the pass surfaced "
+                        f"items not yet scoped ({_what}) — another pass of the response "
+                        "actions loop starts at Scope: sweep each across all the evidence. "
+                        "A new indicator is followed, not ticked and passed.")
+                elif _leads and not _leads_asked:
+                    server_override = {"kind": "scoping_leads_outstanding",
+                                       "detail": f"open scoping leads: {_lead_txt}"}
+                    _dirs()["priority_tools"] = ["dair.scope_status"]
+                    assessment["investigation_focus"] = (
+                        f"Drive each open scoping lead to a finding or a typed disposition "
+                        f"before leaving Analyze: {_lead_txt}. A lead may equally exonerate; "
+                        f"one left open is carried to the exit decision as a residual risk.")
                 else:
-                    server_override = _advance3(
-                        "Report", "analyze_to_report",
-                        "Analyze complete; no open scoping leads; advancing to Report",
-                        "Server override: empty Analyze work order and no open scoping leads "
-                        "— advancing to Report.")
-            elif _cur3 == "Scan":
-                _leads3 = open_scoping_leads(_entries3)
-                if not _leads3:
-                    server_override = _advance3(
-                        "Report", "scan_complete_advance",
-                        "scoping complete; no open leads; advancing to Report",
-                        "Server override: empty Scan work order and no open scoping leads "
-                        "— scoping is done; advancing to Report.")
-                # else: leave the stall to the normal cap; open leads mean the
-                # agent still has scoping work the director already surfaced.
+                    server_override = _advance(
+                        RECOMMEND, "analyze_to_recommend",
+                        "investigation complete for this pass; nothing unscoped",
+                        "Server override: empty Analyze work order and nothing unscoped — "
+                        "advancing to Recommend (response recommendations)"
+                        + (f". Open scoping leads are carried as residual risks: {_lead_txt}."
+                           if _leads else "."))
+            elif _cur_b == RECOMMEND:
+                from tools._gates._response_plan import uncovered_items
+                _unc = uncovered_items(_entries_now) if _static else []
+                _asked = any(
+                    isinstance(e, dict) and e.get("type") == "dair_call"
+                    and isinstance(e.get("server_override"), dict)
+                    and e["server_override"].get("kind") == "recommendations_outstanding"
+                    for e in _entries_now[(_L.pass_starts(_entries_now) or [0])[-1]:])
+                if _unc and not _asked:
+                    _shown = ", ".join(f"{u['ioc_type']}:{u['value']}" for u in _unc[:6])
+                    server_override = {"kind": "recommendations_outstanding",
+                                       "detail": f"malicious IOCs with no recommendation: {_shown}"}
+                    _dirs()["priority_tools"] = ["misc.record_recommendation"]
+                    assessment["investigation_focus"] = (
+                        "Record the contain / eradicate / recover recommendation for each "
+                        f"scoped malicious item ({_shown}), each citing a CONFIRMED or "
+                        "LIKELY finding. Nothing is performed.")
+                else:
+                    server_override = _advance(
+                        DEBRIEF, "recommend_to_debrief",
+                        "response recommendations recorded; advancing to Debrief",
+                        "Server override: empty Recommend work order — advancing to Debrief.")
         except Exception as _e3:
             import sys as _sys3
-            print(f"[TRUDI WARN] phase-aware layer3 failed: {_e3}", file=_sys3.stderr)
+            print(f"[TRUDI WARN] phase-aware empty work order failed: {_e3}", file=_sys3.stderr)
+
+    # C. Gates on entering Recommend / Debrief — applied to the model's proposal
+    # and to a server advance alike.
+    _server_advanced = isinstance(server_override, dict)
+    _np = str(assessment.get("next_phase") or "")
+    # A bare pop names no target: it resumes the frame beneath, which is what
+    # the gates below must judge.
+    if (not _np and str(assessment.get("stack_action") or "") == "pop"
+            and isinstance(stack, list) and len(stack) >= 2 and isinstance(stack[-2], dict)):
+        _np = _canon(stack[-2].get("phase"))
+    _stopped = _static and _L.verification_stopped(_entries_now)
+
+    # C1. Debrief with ZERO findings in the trace is never valid — a report has
+    # nothing to say. (A `stop` verdict closes on the verdict record itself.)
+    if (_np == DEBRIEF and _n_findings == 0 and not _stopped
+            and (_has_trace or not _server_advanced)):
+        server_override = _hold(
+            "debrief_refused_zero_findings", "no finding entries in trace",
+            "Server override: Debrief refused — the trace holds no finding entries. "
+            "Record findings (misc.record_finding with a typed claim) from the loop's "
+            "phases, then re-assess.",
+            front=("misc.record_finding",))
+        server_override["model_next_phase"] = DEBRIEF
+        _np = ""
+
+    # C2. Iteration trigger: an indicator or candidate surfaced after this
+    # pass's Scope has not been swept across the evidence — another pass. An
+    # OPERATOR's recorded exit decision accepts that as residual risk.
+    if _static and _np in (RECOMMEND, DEBRIEF) and not _stopped:
+        _exit_now = _L.current_exit_decision(_entries_now)
+        _operator_exit = bool(_exit_now and _exit_now.get("decided_by") == "operator")
+        _trig = [] if _operator_exit else _L.iteration_required(_entries_now)
+        if _trig:
+            _what = ", ".join(f"{t['kind']}:{t['value']}" for t in _trig[:6])
+            server_override = _advance(
+                SCOPE, "loop_iteration_trigger", f"unscoped: {_what}",
+                f"Server override: {_np} refused — {len(_trig)} item(s) surfaced after this "
+                f"pass's Scope and were never swept across the evidence ({_what}). The "
+                f"response actions loop repeats until a pass surfaces nothing new: pass "
+                f"{_L.current_pass(_entries_now) + 1} starts at Scope. Sweep each item "
+                f"across every image / capture / host / profile in the case.")
+            server_override["items"] = _trig[:20]
+            _dirs()["priority_tools"] = []
+            _np = SCOPE
+
+    # C3. Phase coverage: Debrief before one full pass of the loop is a
+    # methodology violation — a report written from Verify alone skipped the
+    # systematic work the waypoints exist to force. Read from the trace's own
+    # dair history, never from agent prose.
+    if _np == DEBRIEF and _has_trace:
+        try:
+            _missing_phases = missing_report_phases(_entries_now)
+        except Exception:
+            _missing_phases = []
+        if _missing_phases:
+            _next = _missing_phases[0]
+            server_override = _advance(
+                _next, "debrief_refused_phase_coverage",
+                f"phases never entered: {', '.join(_missing_phases)}",
+                f"Server override: Debrief refused — the investigation never entered "
+                f"{', '.join(_missing_phases)}. A defensible report requires a full pass of "
+                f"the response actions loop (Verify → Scope → Collect → Analyze"
+                f"{' → Recommend' if RECOMMEND in _missing_phases else ''} → Debrief); "
+                f"transitioning to {_next} to do the work the waypoint exists for.")
+            server_override["model_next_phase"] = DEBRIEF
+            _np = _next
+
+    # C4. The loop-exit decision. DAIR gives the exit to a decision-maker: in
+    # pilot mode the operator's recorded decision is required; unattended, the
+    # server records the default and says that no person signed it.
+    _auto_exit_cid = 0
+    if _static and _np == DEBRIEF and not _stopped:
+        if _L.current_exit_decision(_entries_now) is None:
+            from core.mode import operator_mode, PILOT
+            if operator_mode() == PILOT:
+                server_override = _hold(
+                    "exit_decision_required",
+                    "pilot mode: the operator's loop-exit decision is not recorded",
+                    "Server override: Debrief refused — leaving the response actions loop is "
+                    "the operator's decision. Present the loop status and the residual risks "
+                    "(dair.scope_status), ask the operator, then record their answer: "
+                    "dair.exit_decision(rationale=..., operator_text=<their words>).",
+                    front=("dair.scope_status", "dair.exit_decision"))
+                server_override["model_next_phase"] = DEBRIEF
+                _np = ""
+            else:
+                try:
+                    _auto_exit_cid = _flog.record_dair_decision(
+                        _L.DECISION_LOOP_EXIT,
+                        _exit_decision_fields(
+                            _entries_now, "unattended_default",
+                            "Unattended run: no operator present. The server recorded the "
+                            "loop exit on the technical indicators alone; the residual risks "
+                            "listed were accepted by default, not by a person."),
+                        input_call_ids=input_call_ids)
+                except Exception as _ee:
+                    import sys as _syse
+                    print(f"[TRUDI WARN] auto exit decision failed: {_ee}", file=_syse.stderr)
 
     # Evidence-aware prescription: the backend prescribes from a generic playbook
     # and can list tools that need an evidence kind this case lacks — vol.* with
@@ -1412,11 +1758,11 @@ def dair_assess(
     # Work-order completion on advance. A phase is left only when its work
     # order is done — a transition (push/pop) while the PRIOR dair_call's
     # priority_tools are neither run nor dispositioned is refused and the tools
-    # re-issued. The unrun_priority_tools audit applied per-transition; Report
+    # re-issued. The unrun_priority_tools audit applied per-transition; Debrief
     # transitions are already governed by phase coverage + pre_report.
     if (server_override is None and assessment.get("transition_recommended")
             and str(assessment.get("stack_action")) in ("push", "pop")
-            and str(assessment.get("next_phase") or "") != "Report"):
+            and str(assessment.get("next_phase") or "") != DEBRIEF):
         try:
             from tools._gates.work_order import _display as _display6
             _entries6 = getattr(_flog, "_entries", None) or []
@@ -1448,21 +1794,21 @@ def dair_assess(
             import sys as _sys6
             print(f"[TRUDI WARN] work-order advance gate failed: {_e6}", file=_sys6.stderr)
 
-    # Triage only when what would be triaged is new (see _DAIR_SYS). Anything
-    # else that needs more work is evidence gathering: Collect.
+    # Verify is re-entered only when what would be verified is new (see
+    # _DAIR_SYS). Anything else that needs more work is evidence gathering.
     if (str(assessment.get("stack_action") or "") == "push"
-            and str(assessment.get("next_phase") or "") == "Triage"
-            and current not in ("", "Triage")
+            and str(assessment.get("next_phase") or "") == VERIFY
+            and current not in ("", VERIFY)
             and str(assessment.get("triage_reason") or "") not in TRIAGE_REASONS):
-        assessment["next_phase"] = "Collect"
-        redirect = {"kind": "triage_redirected", "from_phase": current,
-                    "model_next_phase": "Triage",
+        assessment["next_phase"] = COLLECT
+        redirect = {"kind": "verify_redirected", "from_phase": current,
+                    "model_next_phase": VERIFY,
                     "triage_reason": assessment.get("triage_reason") or None}
         assessment["transition_rationale"] = (
-            "Server override: Triage is re-entered only for a new evidence item, a changed "
+            "Server override: Verify is re-entered only for a new evidence item, a changed "
             "case question or a refuted premise (triage_reason). More work on the same "
             "evidence is Collect. " + str(assessment.get("transition_rationale") or ""))
-        server_override = ({**server_override, "triage_redirected": redirect}
+        server_override = ({**server_override, "verify_redirected": redirect}
                            if isinstance(server_override, dict) else redirect)
 
     tok_in  = backend_result.get("input_tokens", 0)
@@ -1501,6 +1847,28 @@ def dair_assess(
         result["server_filtered_challenges"] = _filtered_challenges
     if candidate_pivots:
         result["candidate_pivots"] = candidate_pivots
+    if _has_trace:
+        # The server's typed view of the loop, so the agent sees why a
+        # transition was made or refused without re-deriving it.
+        try:
+            _post = list(getattr(_flog, "_entries", None) or [])
+            result["phase"] = _canon(getattr(_flog, "_current_phase", "") or current)
+            result["loop"] = _L.loop_status(_post)
+            if _static:
+                from tools._gates._response_plan import plan_status as _plan_status
+                from tools._gates._root_cause import root_cause_status as _rc_status
+                _v = _L.latest_verification(_post)
+                result["verification"] = ({"verdict": _v.get("verdict"), "risk": _v.get("risk"),
+                                           "decided_by": _v.get("decided_by"),
+                                           "call_id": _v.get("call_id")} if _v else None)
+                result["response_plan"] = _plan_status(_post)
+                result["root_cause"] = _rc_status(_post)["status"]
+            if _auto_exit_cid:
+                result["exit_decision_recorded"] = {"call_id": _auto_exit_cid,
+                                                    "decided_by": "unattended_default"}
+        except Exception as _es:
+            import sys as _syss
+            print(f"[TRUDI WARN] dair loop status failed: {_es}", file=_syss.stderr)
     if unread_items:
         result["unread_outputs"] = unread_items[:40]
     if ioc_leads:
@@ -1513,3 +1881,342 @@ def dair_assess(
         except Exception:
             pass
     return result
+
+
+def _decision_maker(log, operator_text: str, what: str) -> tuple[str, dict | None, dict | None]:
+    """(decided_by, operator_entry, refusal). A quoted operator statement must
+    match a genuine operator entry in the trace; in pilot mode one is required;
+    unattended, the decision is stamped `unattended_default`."""
+    from core.mode import operator_mode, PILOT, find_operator_statement
+    text = str(operator_text or "").strip()
+    if text:
+        hit = find_operator_statement(log, text)
+        if hit is None:
+            return "", None, {
+                "success": False, "gate": "operator_decision_required",
+                "error": (f"operator_text does not match any operator message in the trace. "
+                          f"The {what} is the operator's decision: quote what they actually "
+                          f"typed or selected (the harness records operator messages; the "
+                          f"agent cannot write one).")}
+        return "operator", hit, None
+    if operator_mode() == PILOT:
+        return "", None, {
+            "success": False, "gate": "operator_decision_required",
+            "error": (f"Pilot mode: the {what} is the operator's decision. Present your "
+                      f"assessment, ask the operator, then pass operator_text=<their words>.")}
+    return "unattended_default", None, None
+
+
+@mcp.tool()
+def dair_verify(
+    verdict: str,
+    premise: str,
+    rationale: str,
+    risk: str = "",
+    evidence_call_ids: list[int] | None = None,
+    classification: str = "",
+    window: dict | None = None,
+    missing: str = "",
+    operator_text: str = "",
+    input_call_ids: list[int] | None = None,
+) -> dict:
+    """
+    Record the VERIFY & TRIAGE verdict — the gate between a detection and the
+    response effort (DAIR). The server moves the phase; a dair_assess push out
+    of Verify without a recorded verdict is refused.
+
+    verdict:  continue — the detection is a real incident. Enters the response
+                         actions loop at Scope (pass 1).
+              stop     — it is not: a false positive, authorised activity, a
+                         duplicate. Goes to Debrief for a close-out report.
+              defer    — the available information cannot decide. Stays in
+                         Verify; say what is `missing`.
+    premise:  the detection (event of interest) being verified — what was
+              observed, by what, when.
+    rationale: why this verdict — what confirmed or ruled out compromise.
+    risk:     low | medium | high | critical — the triage risk class from what
+              is known now (REQUIRED for continue).
+    evidence_call_ids: REQUIRED for continue / stop — the successful evidence
+              tool calls that verified (or refuted) the detection.
+    classification: REQUIRED for stop — false_positive | authorized_activity |
+              duplicate | other.
+    window:   REQUIRED for stop — {"start", "end"} ISO dates: the time window
+              examined before closing.
+    missing:  REQUIRED for defer — the information needed to decide.
+    operator_text: the operator's own words for the triage decision. Pilot
+              mode requires it (it must match an operator message in the
+              trace). Unattended runs omit it and the decision is recorded as
+              `unattended_default`.
+
+    continue / stop are refused while a verification challenge from the latest
+    dair_assess is still open — run its challenge_method, or settle it with
+    misc.record_disposition(target_kind="challenge"|"tool", ...).
+    """
+    from core.execution_log import log
+    from tools._gates import _loop as L
+    from tools._gates._evidence_calls import is_evidence_tool_call
+    v = (verdict or "").strip().lower()
+    if v not in L.VERDICTS:
+        return {"success": False, "gate": "typed_verdict",
+                "error": f"verdict={verdict!r} is not valid — one of: {', '.join(L.VERDICTS)}"}
+    if not getattr(log, "_path", None):
+        return {"success": False, "gate": "dair_required",
+                "error": "No active trace — call misc.start_execution_log first."}
+    idx = log.index()
+    if not (idx.by_type.get("dair_call") or []):
+        return {"success": False, "gate": "dair_required",
+                "error": "The verdict follows verification: call dair_assess first "
+                         "(no dair_assess call in the trace)."}
+    phase = _canon(getattr(log, "_current_phase", "") or "")
+    # Outside Verify the verdict is recordable only when none exists yet (a
+    # session resumed past the gate): it is recorded where the trace stands.
+    if phase != VERIFY and L.latest_verification(getattr(log, "_entries", None) or []) is not None:
+        return {"success": False, "gate": "verify_phase_required", "current_phase": phase,
+                "error": (f"dair.verify records the Verify & Triage verdict and is only "
+                          f"callable in Verify (current server-recorded phase: {phase or 'unknown'}). "
+                          f"To re-verify — the premise proved false, or new evidence entered "
+                          f"scope — have dair_assess push Verify with a triage_reason.")}
+    missing_fields = [k for k, val in (("premise", premise), ("rationale", rationale))
+                      if not str(val or "").strip()]
+    r = (risk or "").strip().lower()
+    if v == "continue" and r not in L.RISK_CLASSES:
+        missing_fields.append("risk")
+    if r and r not in L.RISK_CLASSES:
+        return {"success": False, "gate": "typed_verdict",
+                "error": f"risk={risk!r} is not valid — one of: {', '.join(L.RISK_CLASSES)}"}
+    cls = (classification or "").strip().lower()
+    if v == "stop":
+        if cls not in L.STOP_CLASSIFICATIONS:
+            missing_fields.append("classification")
+        if not (isinstance(window, dict) and window.get("start") and window.get("end")):
+            missing_fields.append("window")
+    if v == "defer" and not str(missing or "").strip():
+        missing_fields.append("missing")
+    cids = sorted({int(c) for c in (evidence_call_ids or []) if c})
+    if v in ("continue", "stop"):
+        bad = [c for c in cids if not is_evidence_tool_call(idx.by_call_id.get(c) or {})]
+        if not cids or bad:
+            return {"success": False, "gate": "typed_verdict", "missing": ["evidence_call_ids"],
+                    "error": ("A continue / stop verdict rests on evidence: pass "
+                              "evidence_call_ids of the successful evidence tool calls that "
+                              "verified or refuted the detection"
+                              + (f" (not evidence tool calls: {bad})" if bad else ""))}
+    if missing_fields:
+        return {"success": False, "gate": "typed_verdict", "missing": missing_fields,
+                "error": ("Missing / invalid: " + ", ".join(missing_fields) + ". continue needs "
+                          "risk (" + "|".join(L.RISK_CLASSES) + "); stop needs classification ("
+                          + "|".join(L.STOP_CLASSIFICATIONS) + ") and window={start, end}; "
+                          "defer needs missing=<what information is needed>.")}
+    entries = list(getattr(log, "_entries", None) or [])
+    if v in ("continue", "stop"):
+        try:
+            from tools._gates.max_pass_cap import open_challenges, _latest_dair
+            _ld = _latest_dair(entries)
+            _open = open_challenges(entries, _ld) if _ld else []
+        except Exception:
+            _open = []
+        if _open:
+            return {"success": False, "gate": "verification_open_challenges",
+                    "open_challenges": [{"claim": str(c.get("claim") or "")[:200],
+                                         "challenge_method": c.get("challenge_method")}
+                                        for c in _open[:10]],
+                    "error": (f"{len(_open)} verification challenge(s) from the latest "
+                              f"dair_assess are still open. Run each challenge_method, or "
+                              f"settle it with misc.record_disposition(target_kind="
+                              f"\"challenge\"|\"tool\", ...), then record the verdict. "
+                              f"(verdict=\"defer\" is available when the evidence cannot decide.)")}
+    decided_by, op_entry, refusal = ("unattended_default", None, None)
+    if v != "defer":
+        decided_by, op_entry, refusal = _decision_maker(log, operator_text, "triage decision")
+        if refusal:
+            return refusal
+    fields = {"verdict": v, "risk": r, "premise": str(premise).strip()[:1000],
+              "rationale": str(rationale).strip()[:1500], "evidence_call_ids": cids,
+              "classification": cls if v == "stop" else "",
+              "window": dict(window) if (v == "stop" and isinstance(window, dict)) else None,
+              "missing": str(missing or "").strip()[:500] if v == "defer" else "",
+              "decided_by": decided_by if v != "defer" else ""}
+    if op_entry:
+        fields["operator_statement"] = {
+            "call_id": op_entry.get("call_id"),
+            "content": str(op_entry.get("content") or op_entry.get("user_message") or "")[:500]}
+    cid = log.record_dair_decision(L.DECISION_VERIFICATION, fields, input_call_ids=input_call_ids)
+    out = {"success": True, "_trudi_call_id": cid, "verdict": v, "risk": r,
+           "decided_by": fields["decided_by"]}
+    if v == "continue" and phase != VERIFY:
+        out["phase"] = phase
+        out["next"] = "Verdict recorded; the investigation continues where it stands."
+    elif v == "continue":
+        log.record_phase_transition(SCOPE, "verify_continue", trigger="dair_verify",
+                                    input_call_ids=[cid])
+        out["phase"] = SCOPE
+        out["loop_pass"] = L.current_pass(getattr(log, "_entries", None) or [])
+        out["next"] = ("Response actions loop, pass 1, Scope: record the indicators known so "
+                       "far (misc.record_ioc), then call dair_assess for the scoping work order.")
+    elif v == "stop":
+        log.record_phase_transition(DEBRIEF, "verify_stop", trigger="dair_verify",
+                                    input_call_ids=[cid])
+        out["phase"] = DEBRIEF
+        out["next"] = ("Close-out: the verdict record is the documented reason. Run "
+                       "reason.synthesize and reason.pre_report_check, then write the report.")
+    else:
+        out["phase"] = VERIFY
+        out["next"] = ("Deferred: obtain what is missing, then record continue or stop. "
+                       "Nothing has entered the response actions loop.")
+    return out
+
+
+@mcp.tool()
+def dair_exit_decision(
+    rationale: str,
+    operator_text: str = "",
+    input_call_ids: list[int] | None = None,
+) -> dict:
+    """
+    Record the decision to EXIT the response actions loop (DAIR "knowing when to
+    stop"): who decided, the technical indicators at that moment, and the
+    residual risks accepted. The record is written in the trace and rendered in
+    the report; Debrief follows.
+
+    rationale: why the loop can end now.
+    operator_text: the operator's own words. Pilot mode requires it (it must
+        match an operator message in the trace). An operator may accept an
+        indicator that was never swept as a residual risk. Unattended runs omit
+        it: the decision is recorded as `unattended_default` and is refused
+        while an unscoped indicator still requires another pass.
+
+    The technical indicators and residual risks are COMPUTED from the trace
+    (unscoped items, open scoping leads, parked dispositions, root-cause and
+    response-plan status) — they are not arguments. Unattended runs do not need
+    to call this: dair_assess records the default when it advances to Debrief.
+    """
+    from core.execution_log import log
+    from tools._gates import _loop as L
+    if not getattr(log, "_path", None):
+        return {"success": False, "gate": "dair_required",
+                "error": "No active trace — call misc.start_execution_log first."}
+    entries = list(getattr(log, "_entries", None) or [])
+    if not L.current_pass(entries):
+        return {"success": False, "gate": "loop_not_entered",
+                "error": "The response actions loop has not been entered — there is nothing "
+                         "to exit. (A false positive is closed with dair.verify(verdict=\"stop\").)"}
+    if not str(rationale or "").strip():
+        return {"success": False, "gate": "typed_exit_decision", "missing": ["rationale"],
+                "error": "rationale is required — why the loop can end now."}
+    decided_by, op_entry, refusal = _decision_maker(log, operator_text, "loop-exit decision")
+    if refusal:
+        return refusal
+    if decided_by != "operator":
+        trig = L.iteration_required(entries)
+        if trig:
+            return {"success": False, "gate": "loop_iteration_required",
+                    "unscoped_items": trig[:20],
+                    "error": (f"{len(trig)} item(s) surfaced after this pass's Scope and were "
+                              f"never swept across the evidence. Unattended, that risk cannot "
+                              f"be accepted: run another pass (dair_assess will send the loop "
+                              f"to Scope). An operator may accept it with operator_text.")}
+    fields = _exit_decision_fields(entries, decided_by, rationale, op_entry)
+    cid = log.record_dair_decision(L.DECISION_LOOP_EXIT, fields, input_call_ids=input_call_ids)
+    return {"success": True, "_trudi_call_id": cid, "decided_by": decided_by,
+            "loop_pass": fields["loop_pass"],
+            "technical_indicators": fields["technical_indicators"],
+            "residual_risks": fields["residual_risks"],
+            "next": "Call dair_assess to move to Debrief."}
+
+
+@mcp.tool()
+def dair_scope_status() -> dict:
+    """
+    The computed SCOPE LEDGER of the investigation — the artifacts the DAIR
+    Scope activity owns, derived from typed trace entries (nothing here is
+    agent-authored, and nothing is written):
+
+      indicators       the IOC inventory (misc.record_ioc), by type and status
+      systems          hosts and principals surfaced (observed / candidate
+                       pivots) and how each was settled
+      timeline         findings that carry a time window, in order
+      visibility_gaps  what the evidence could not show (typed dispositions,
+                       unexamined attack-lifecycle phases)
+      loop             pass number, unscoped items (iteration triggers), open
+                       scoping leads, the exit decision in force
+      verification     the Verify & Triage verdict in force
+      response_plan    recommendations recorded / malicious IOCs with none
+      root_cause       answered | settled | open
+
+    Use it to plan a Scope pass, and to present the loop status to the operator
+    before a loop-exit decision.
+    """
+    from core.execution_log import log
+    from core import iocs as I
+    from core.findings import active_findings
+    from tools._gates import _loop as L
+    from tools._gates._dispositions import index_from_entries, find_disposition
+    from tools._gates._response_plan import plan_status
+    from tools._gates._root_cause import root_cause_status
+    if not getattr(log, "_path", None):
+        return {"success": False, "gate": "dair_required",
+                "error": "No active trace — call misc.start_execution_log first."}
+    entries = list(getattr(log, "_entries", None) or [])
+    didx = index_from_entries(entries)
+
+    indicators = [{"key": k, "ioc_type": v.get("ioc_type"), "value": v.get("value"),
+                   "status": v.get("status"), "techniques": v.get("techniques"),
+                   "first_call_id": v.get("first_call_id")}
+                  for k, v in I.ioc_state(entries).items()]
+
+    systems: dict = {}
+    for e in entries:
+        if not (isinstance(e, dict) and e.get("type") == "dair_call"):
+            continue
+        for h in e.get("observed_hosts") or []:
+            systems.setdefault(("host", str(h)), {"kind": "host", "value": str(h),
+                                                  "first_call_id": e.get("call_id")})
+        for it in e.get("observed_principals") or []:
+            if isinstance(it, dict) and it.get("name"):
+                systems.setdefault(("principal", str(it["name"])), {
+                    "kind": "principal", "value": str(it["name"]),
+                    "cue": it.get("cue"), "first_call_id": e.get("call_id")})
+    for (kind, value), row in systems.items():
+        d = find_disposition(didx, kind, value)
+        row["disposition"] = d.get("reason") if d else None
+
+    timeline = []
+    for f in active_findings(entries):
+        c = f.get("claim") if isinstance(f.get("claim"), dict) else {}
+        w = c.get("window") if isinstance(c.get("window"), dict) else {}
+        if w.get("start"):
+            timeline.append({"start": w.get("start"), "end": w.get("end"),
+                             "category": c.get("category"), "act": c.get("act"),
+                             "tier": f.get("confidence"), "call_id": f.get("call_id"),
+                             "description": str(f.get("description") or "")[:200]})
+    timeline.sort(key=lambda r: str(r["start"]))
+
+    gaps = [{"target_kind": e.get("target_kind"), "target_id": e.get("target_id"),
+             "reason": e.get("reason"), "call_id": e.get("call_id")}
+            for e in entries
+            if isinstance(e, dict) and e.get("type") == "disposition"
+            and str(e.get("reason") or "") in ("absent_from_evidence", "evidence_unavailable",
+                                               "present_unparseable", "tool_unavailable",
+                                               "controller_unknown", "undetermined")]
+    try:
+        from tools._gates._lifecycle import uncovered_phases
+        unexamined = [label for (_pid, label, _h) in uncovered_phases(entries)]
+    except Exception:
+        unexamined = []
+
+    v = L.latest_verification(entries)
+    return {
+        "success": True,
+        "phase": _canon(getattr(log, "_current_phase", "") or ""),
+        "verification": ({"verdict": v.get("verdict"), "risk": v.get("risk"),
+                          "decided_by": v.get("decided_by"), "premise": v.get("premise"),
+                          "call_id": v.get("call_id")} if v else None),
+        "loop": L.loop_status(entries),
+        "indicators": indicators,
+        "systems": list(systems.values()),
+        "timeline": timeline,
+        "visibility_gaps": {"dispositions": gaps, "lifecycle_phases_not_examined": unexamined},
+        "residual_risks": L.residual_risks(entries),
+        "response_plan": plan_status(entries),
+        "root_cause": root_cause_status(entries),
+    }

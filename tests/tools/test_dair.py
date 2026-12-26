@@ -5,6 +5,7 @@ import types
 import pytest
 from contextlib import contextmanager
 from unittest.mock import patch, MagicMock
+from tests.dair_helpers import dair_cycle
 
 
 if "anthropic" not in sys.modules:
@@ -30,7 +31,7 @@ _CHALLENGES_BLOCK = (
 
 _ASSESSMENT_STAY = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Triage", "phase_rationale": "Checking STUN.exe claim",'
+    '{"current_phase": "Verify", "phase_rationale": "Checking STUN.exe claim",'
     ' "transition_recommended": false, "next_phase": "", "transition_rationale": "",'
     ' "stack_action": "stay", "investigation_focus": "Verify STUN.exe file presence",'
     ' "verification_challenges": [], "recommended_actions": [],'
@@ -41,7 +42,7 @@ _ASSESSMENT_STAY = (
 
 _ASSESSMENT_PUSH_COLLECT = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Triage", "phase_rationale": "All claims verified",'
+    '{"current_phase": "Verify", "phase_rationale": "All claims verified",'
     ' "transition_recommended": true, "next_phase": "Collect",'
     ' "transition_rationale": "STUN.exe confirmed — begin artifact collection",'
     ' "stack_action": "push", "investigation_focus": "Collect memory and registry artifacts",'
@@ -53,8 +54,8 @@ _ASSESSMENT_PUSH_COLLECT = (
 
 _ASSESSMENT_REPORT = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Scan", "phase_rationale": "No new pivots found",'
-    ' "transition_recommended": true, "next_phase": "Report",'
+    '{"current_phase": "Scope", "phase_rationale": "No new pivots found",'
+    ' "transition_recommended": true, "next_phase": "Debrief",'
     ' "transition_rationale": "Investigation complete",'
     ' "stack_action": "push", "investigation_focus": "Write final report",'
     ' "verification_challenges": [], "recommended_actions": ['
@@ -66,7 +67,7 @@ _ASSESSMENT_REPORT = (
 
 _ASSESSMENT_POP = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Triage", "phase_rationale": "Challenge resolved",'
+    '{"current_phase": "Verify", "phase_rationale": "Challenge resolved",'
     ' "transition_recommended": true, "next_phase": "Analyze",'
     ' "transition_rationale": "Claim verified — resuming analysis",'
     ' "stack_action": "pop", "investigation_focus": "Continue artifact analysis",'
@@ -164,7 +165,7 @@ class TestDairAssessSuccess:
     @pytest.mark.parametrize("ctx_fn", [_claude_ctx, _compat_ctx])
     def test_current_phase_parsed(self, ctx_fn):
         r = _run(ctx_fn, _ASSESSMENT_STAY)
-        assert r["current_phase"] == "Triage"
+        assert r["current_phase"] == "Verify"
 
     @pytest.mark.parametrize("ctx_fn", [_claude_ctx, _compat_ctx])
     def test_trudi_call_id_present(self, ctx_fn):
@@ -207,24 +208,29 @@ class TestDairAssessFailure:
 class TestDairStackBehaviour:
     def test_empty_stack_starts_at_triage(self):
         r = _run(_claude_ctx, _ASSESSMENT_STAY, stack="[]")
-        assert r["current_phase"] == "Triage"
+        assert r["current_phase"] == "Verify"
 
     def test_invalid_stack_json_falls_back_gracefully(self):
         r = _run(_claude_ctx, _ASSESSMENT_STAY, stack="not-json")
         assert r["success"] is True
 
-    def test_push_to_collect_on_transition(self):
+    def test_push_out_of_verify_needs_a_recorded_verdict(self):
+        # Verify & Triage is a gate: a push without a verdict is held, and the
+        # work order names the call that leaves it.
         r = _run(_claude_ctx, _ASSESSMENT_PUSH_COLLECT)
-        assert r["transition_recommended"] is True
-        assert r["next_phase"] == "Collect"
-        assert r["stack_action"] == "push"
+        assert r["transition_recommended"] is False
+        assert r["stack_action"] == "stay"
+        assert r["server_override"]["kind"] == "verdict_required"
+        assert r["server_override"]["model_next_phase"] == "Collect"
+        assert r["directives"]["priority_tools"][0] == "dair.verify"
 
     def test_pop_action_parsed(self):
         stack = json.dumps([
             {"phase": "Analyze", "entry_reason": "artifact collection complete", "depth": 1},
-            {"phase": "Triage", "entry_reason": "atmfd.dll claim", "depth": 2},
+            {"phase": "Collect", "entry_reason": "atmfd.dll claim", "depth": 2},
         ])
-        r = _run(_claude_ctx, _ASSESSMENT_POP, stack=stack)
+        r = _run(_claude_ctx, _ASSESSMENT_POP.replace('"current_phase": "Verify"',
+                                                      '"current_phase": "Collect"'), stack=stack)
         assert r["stack_action"] == "pop"
         assert r["next_phase"] == "Analyze"
 
@@ -235,10 +241,10 @@ class TestDairStackBehaviour:
 
     def test_deep_stack_parsed_correctly(self):
         stack = json.dumps([
-            {"phase": "Triage", "entry_reason": "case opened", "depth": 0},
+            {"phase": "Verify", "entry_reason": "case opened", "depth": 0},
             {"phase": "Collect", "entry_reason": "STUN.exe confirmed", "depth": 1},
-            {"phase": "Triage", "entry_reason": "atmfd.dll claim", "depth": 2},
-            {"phase": "Scan", "entry_reason": "new pivot rd01", "depth": 3},
+            {"phase": "Verify", "entry_reason": "atmfd.dll claim", "depth": 2},
+            {"phase": "Scope", "entry_reason": "new pivot rd01", "depth": 3},
         ])
         r = _run(_claude_ctx, _ASSESSMENT_STAY, stack=stack)
         assert r["success"] is True
@@ -289,11 +295,10 @@ class TestDairRecommendedActions:
         from core.execution_log import log
         log.record_finding("a finding", "CONFIRMED", "x")
         # K-1: Report is only reachable after the investigative phases ran.
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze")):
-            log.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(log, to="Analyze")
         r = _run(_claude_ctx, _ASSESSMENT_REPORT)
         assert len(r["recommended_actions"]) == 3
-        assert r["next_phase"] == "Report"
+        assert r["next_phase"] == "Debrief"
 
     def test_recommended_actions_empty_non_report(self):
         r = _run(_claude_ctx, _ASSESSMENT_STAY)
@@ -320,7 +325,7 @@ class TestDairDirectives:
         assert "vol.netscan" in r["directives"]["priority_tools"]
 
     def test_malformed_directives_returns_empty_defaults(self):
-        bad = 'DAIR_ASSESSMENT:\n{"current_phase": "Triage", "phase_rationale": "x", "transition_recommended": false, "next_phase": "", "transition_rationale": "", "stack_action": "stay", "investigation_focus": "x", "verification_challenges": [], "recommended_actions": [], "directives": "broken"}'
+        bad = 'DAIR_ASSESSMENT:\n{"current_phase": "Verify", "phase_rationale": "x", "transition_recommended": false, "next_phase": "", "transition_rationale": "", "stack_action": "stay", "investigation_focus": "x", "verification_challenges": [], "recommended_actions": [], "directives": "broken"}'
         r = _run(_claude_ctx, bad)
         assert r["success"] is False
         assert r["gate"] == "dair_schema"
@@ -328,7 +333,7 @@ class TestDairDirectives:
     def test_unknown_priority_tool_is_annotated(self):
         raw = (
             'DAIR_ASSESSMENT:\n'
-            '{"current_phase": "Triage", "phase_rationale": "x",'
+            '{"current_phase": "Verify", "phase_rationale": "x",'
             ' "transition_recommended": false, "next_phase": "",'
             ' "transition_rationale": "", "stack_action": "stay",'
             ' "investigation_focus": "x", "verification_challenges": [],'
@@ -431,7 +436,7 @@ class TestDairExecutionLog:
         log = elog.ExecutionLog()
         log.configure("PHRAT-001", str(tmp_path / "trace.json"))
         cid = log.record_dair_call(
-            current_phase="Triage",
+            current_phase="Verify",
             phase_rationale="Checking STUN.exe existence",
             transition_recommended=False,
             next_phase="",
@@ -458,10 +463,10 @@ class TestDairExecutionLog:
         log = ExecutionLog()
         log.configure("TEST-001", str(tmp_path / "trace.json"))
         cid = log.record_dair_call(
-            current_phase="Scan",
+            current_phase="Scope",
             phase_rationale="Mapping lateral movement",
             transition_recommended=True,
-            next_phase="Report",
+            next_phase="Debrief",
             transition_rationale="No new pivots",
             stack_action="push",
             investigation_focus="Write report",
@@ -482,7 +487,7 @@ class TestDairExecutionLog:
         log = ExecutionLog()
         log.configure("TEST-001", str(tmp_path / "trace.json"))
         log.record_dair_call(
-            current_phase="Triage",
+            current_phase="Verify",
             phase_rationale="All claims verified",
             transition_recommended=True,
             next_phase="Collect",
@@ -496,7 +501,7 @@ class TestDairExecutionLog:
         )
         md = log.to_markdown()
         assert "Phase Transition" in md
-        assert "Triage" in md
+        assert "Verify" in md
         assert "Collect" in md
 
     def test_markdown_renders_challenge_table(self, tmp_path):
@@ -504,7 +509,7 @@ class TestDairExecutionLog:
         log = ExecutionLog()
         log.configure("TEST-001", str(tmp_path / "trace.json"))
         log.record_dair_call(
-            current_phase="Triage",
+            current_phase="Verify",
             phase_rationale="Checking claims",
             transition_recommended=False,
             next_phase="",
@@ -532,10 +537,10 @@ class TestDairExecutionLog:
         log = ExecutionLog()
         log.configure("TEST-001", str(tmp_path / "trace.json"))
         log.record_dair_call(
-            current_phase="Scan",
+            current_phase="Scope",
             phase_rationale="Sweep complete",
             transition_recommended=True,
-            next_phase="Report",
+            next_phase="Debrief",
             transition_rationale="Investigation complete",
             stack_action="push",
             investigation_focus="Write report",
@@ -601,7 +606,7 @@ class TestVerificationSatisfied:
         text = (
             _CHALLENGES_BLOCK
             + 'DAIR_ASSESSMENT:\n'
-            '{"current_phase": "Triage", "phase_rationale": "Primary IOCs verified",'
+            '{"current_phase": "Verify", "phase_rationale": "Primary IOCs verified",'
             ' "transition_recommended": true, "next_phase": "Collect",'
             ' "transition_rationale": "Core claims confirmed — residual VT checks are enrichment only",'
             ' "stack_action": "push", "investigation_focus": "Begin artifact collection",'
@@ -612,8 +617,10 @@ class TestVerificationSatisfied:
         )
         r = _run(_claude_ctx, text)
         assert r["verification_satisfied"] is True
-        assert r["transition_recommended"] is True
-        assert r["next_phase"] == "Collect"
+        # satisfied ≠ decided: the gate is left by the recorded verdict
+        assert r["stack_action"] == "stay"
+        assert r["server_override"]["kind"] == "verdict_required"
+        assert "dair.verify" in r["directives"]["priority_tools"]
 
     def test_auto_satisfied_when_dair_assessment_parse_fails(self):
         # VERIFICATION_CHALLENGES well-formed (all verified=true) but DAIR_ASSESSMENT
@@ -644,7 +651,7 @@ class TestVerificationSatisfied:
     def test_verification_satisfied_both_backends(self, ctx_fn):
         text = (
             'DAIR_ASSESSMENT:\n'
-            '{"current_phase": "Triage", "phase_rationale": "done",'
+            '{"current_phase": "Verify", "phase_rationale": "done",'
             ' "transition_recommended": true, "next_phase": "Collect",'
             ' "transition_rationale": "satisfied", "stack_action": "push",'
             ' "investigation_focus": "collect", "verification_satisfied": true,'
@@ -662,8 +669,8 @@ class TestDairScanToTriageLoop:
     def test_scan_pushes_triage_on_new_pivot(self):
         text = (
             'DAIR_ASSESSMENT:\n'
-            '{"current_phase": "Scan", "phase_rationale": "New pivot host found",'
-            ' "transition_recommended": true, "next_phase": "Triage",'
+            '{"current_phase": "Scope", "phase_rationale": "New pivot host found",'
+            ' "transition_recommended": true, "next_phase": "Verify",'
             ' "transition_rationale": "wkstn-02 lateral movement indicators — full cycle",'
             ' "stack_action": "push", "triage_reason": "new_evidence_item",'
             ' "investigation_focus": "Triage wkstn-02",'
@@ -674,25 +681,24 @@ class TestDairScanToTriageLoop:
             ' "max_depth": "", "next_hypothesis_triggers": []}}'
         )
         stack = json.dumps([
-            {"phase": "Triage", "entry_reason": "case opened", "depth": 0},
+            {"phase": "Verify", "entry_reason": "case opened", "depth": 0},
             {"phase": "Collect", "entry_reason": "triage complete", "depth": 1},
             {"phase": "Analyze", "entry_reason": "collection complete", "depth": 2},
-            {"phase": "Scan", "entry_reason": "analysis complete", "depth": 3},
+            {"phase": "Scope", "entry_reason": "analysis complete", "depth": 3},
         ])
         r = _run(_claude_ctx, text, stack=stack)
         assert r["success"] is True
-        assert r["current_phase"] == "Scan"
-        assert r["next_phase"] == "Triage"
+        assert r["current_phase"] == "Scope"
+        assert r["next_phase"] == "Verify"
         assert r["stack_action"] == "push"
         assert r["transition_recommended"] is True
 
     def test_scan_to_report_when_no_pivot(self):
         from core.execution_log import log
         log.record_finding("a finding", "CONFIRMED", "x")
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze")):
-            log.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(log, to="Analyze")
         r = _run(_claude_ctx, _ASSESSMENT_REPORT)
-        assert r["next_phase"] == "Report"
+        assert r["next_phase"] == "Debrief"
         assert r["stack_action"] == "push"
         assert len(r["recommended_actions"]) > 0
 
@@ -700,15 +706,14 @@ class TestDairScanToTriageLoop:
         # Observed: DAIR returned Report before any finding was recorded and the
         # agent hand-edited the phase stack. Server override, persisted.
         from core.execution_log import log
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze")):
-            log.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(log, to="Analyze")
         r = _run(_claude_ctx, _ASSESSMENT_REPORT)
         assert r["next_phase"] == "" and r["stack_action"] == "stay"
         assert r["transition_recommended"] is False
-        assert r["server_override"]["kind"] == "report_refused_zero_findings"
+        assert r["server_override"]["kind"] == "debrief_refused_zero_findings"
         assert r["directives"]["priority_tools"][0] == "misc.record_finding"
         e = [x for x in log._entries if x.get("type") == "dair_call"][-1]
-        assert e["server_override"]["kind"] == "report_refused_zero_findings"
+        assert e["server_override"]["kind"] == "debrief_refused_zero_findings"
         assert e["next_phase"] == ""
 
 
@@ -722,7 +727,7 @@ class TestDairInputsCaptured:
         from tools.dair import dair_assess
         inst = ExecutionLog()
         inst.configure("IN-D-001", str(tmp_path / "trace.json"))
-        stack = _json.dumps([{"phase": "Triage", "entry_reason": "open", "depth": 0}])
+        stack = _json.dumps([{"phase": "Verify", "entry_reason": "open", "depth": 0}])
         with patch("core.execution_log.log", inst), _claude_ctx(_ASSESSMENT_STAY):
             dair_assess(
                 "STUN.exe at C:\\Windows\\Temp confirmed.",
@@ -734,7 +739,7 @@ class TestDairInputsCaptured:
         assert "STUN.exe" in entry["inputs"]["tool_results_summary"]
         assert "REDFOX" in entry["inputs"]["case_context"]
         assert isinstance(entry["inputs"]["phase_stack"], list)
-        assert entry["inputs"]["phase_stack"][0]["phase"] == "Triage"
+        assert entry["inputs"]["phase_stack"][0]["phase"] == "Verify"
         assert "STUN.exe" in entry["inputs"]["user_message"]
 
     def test_failure_path_still_captures_inputs(self, tmp_path):
@@ -765,7 +770,7 @@ class TestDairInputsCaptured:
 
 _SCAN_STAY_NEW_HOST = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Scan", "phase_rationale": "Continuing sweep",'
+    '{"current_phase": "Scope", "phase_rationale": "Continuing sweep",'
     ' "transition_recommended": false, "next_phase": "",'
     ' "transition_rationale": "",'
     ' "stack_action": "stay",'
@@ -780,10 +785,10 @@ _SCAN_STAY_NEW_HOST = (
 def _scan_stack_json(case_id: str = "rd-01") -> str:
     return (
         '['
-        '{"phase": "Triage", "entry_reason": "initial", "depth": 1},'
+        '{"phase": "Verify", "entry_reason": "initial", "depth": 1},'
         '{"phase": "Collect", "entry_reason": "verified", "depth": 2},'
         '{"phase": "Analyze", "entry_reason": "collected", "depth": 3},'
-        '{"phase": "Scan", "entry_reason": "swept ' + case_id + '", "depth": 4}'
+        '{"phase": "Scope", "entry_reason": "swept ' + case_id + '", "depth": 4}'
         ']'
     )
 
@@ -858,8 +863,8 @@ class TestDairCandidatePivots:
         l = self._log(tmp_path)
         already_push = (
             'DAIR_ASSESSMENT:\n'
-            '{"current_phase": "Scan", "phase_rationale": "Pivot identified",'
-            ' "transition_recommended": true, "next_phase": "Triage",'
+            '{"current_phase": "Scope", "phase_rationale": "Pivot identified",'
+            ' "transition_recommended": true, "next_phase": "Verify",'
             ' "transition_rationale": "Model identified rd-04 pivot",'
             ' "stack_action": "push",'
             ' "investigation_focus": "Triage rd-04",'
@@ -907,7 +912,7 @@ _COLLECT_STAY_NEW_HOST = (
 _ANALYZE_PUSH_TO_SCAN_NEW_HOST = (
     'DAIR_ASSESSMENT:\n'
     '{"current_phase": "Analyze", "phase_rationale": "Per-host analysis done",'
-    ' "transition_recommended": true, "next_phase": "Scan",'
+    ' "transition_recommended": true, "next_phase": "Scope",'
     ' "transition_rationale": "Advance to cross-host sweep",'
     ' "stack_action": "push",'
     ' "investigation_focus": "Cross-host IOC sweep",'
@@ -928,7 +933,7 @@ class TestDairCrossPhasePivot:
         l = ExecutionLog()
         l.configure("XPHASE", str(tmp_path / "trace.json"))
         stack = json.dumps([
-            {"phase": "Triage", "entry_reason": "open", "depth": 0},
+            {"phase": "Verify", "entry_reason": "open", "depth": 0},
             {"phase": "Collect", "entry_reason": "verified", "depth": 1},
             {"phase": "Analyze", "entry_reason": "collected", "depth": 2},
         ])
@@ -950,7 +955,7 @@ class TestDairCrossPhasePivot:
         l = ExecutionLog()
         l.configure("XPHASE", str(tmp_path / "trace.json"))
         stack = json.dumps([
-            {"phase": "Triage", "entry_reason": "open", "depth": 0},
+            {"phase": "Verify", "entry_reason": "open", "depth": 0},
             {"phase": "Collect", "entry_reason": "verified", "depth": 1},
         ])
         with patch("core.execution_log.log", l), \
@@ -976,7 +981,7 @@ class TestDairCrossPhasePivot:
         l = ExecutionLog()
         l.configure("XPHASE", str(tmp_path / "trace.json"))
         stack = json.dumps([
-            {"phase": "Triage", "entry_reason": "open", "depth": 0},
+            {"phase": "Verify", "entry_reason": "open", "depth": 0},
         ])
         # Use _ASSESSMENT_STAY which sets current_phase=Triage and stay.
         with patch("core.execution_log.log", l), \
@@ -1000,7 +1005,7 @@ class TestDairCrossPhasePivot:
         l = ExecutionLog()
         l.configure("XPHASE", str(tmp_path / "trace.json"))
         stack = json.dumps([
-            {"phase": "Triage", "entry_reason": "open", "depth": 0},
+            {"phase": "Verify", "entry_reason": "open", "depth": 0},
             {"phase": "Collect", "entry_reason": "verified", "depth": 1},
             {"phase": "Analyze", "entry_reason": "collected", "depth": 2},
         ])
@@ -1014,7 +1019,7 @@ class TestDairCrossPhasePivot:
             )
         # Model push to Scan preserved.
         assert r["stack_action"] == "push"
-        assert r["next_phase"] == "Scan"
+        assert r["next_phase"] == "Scope"
         # New pivot observed, not enqueued or overridden.
         assert "10.0.4.8" in _candidate_values(r, "host")
         assert not r.get("pending_pivots")
@@ -1070,15 +1075,15 @@ class TestDairPivotQueueDrain:
         l.configure("DRAIN", str(tmp_path / "trace.json"))
         # Seed a prior legacy dair_call entry with pending_pivots.
         l.record_dair_call(
-            current_phase="Scan", phase_rationale="prior",
-            transition_recommended=True, next_phase="Triage",
+            current_phase="Scope", phase_rationale="prior",
+            transition_recommended=True, next_phase="Verify",
             transition_rationale="prior push", stack_action="push",
             investigation_focus="prior triage focus",
             pending_pivots=["10.0.4.99"],
         )
         # Now call dair_assess on a Triage frame.
         stack = json.dumps([
-            {"phase": "Triage", "entry_reason": "open", "depth": 0},
+            {"phase": "Verify", "entry_reason": "open", "depth": 0},
         ])
         with patch("core.execution_log.log", l), \
              _claude_ctx(_ASSESSMENT_STAY) as client:
@@ -1090,7 +1095,7 @@ class TestDairPivotQueueDrain:
         # Model ran — no synthetic-drain investigation_focus, current_phase
         # preserved.
         client.messages.create.assert_called_once()
-        assert r["current_phase"] == "Triage"
+        assert r["current_phase"] == "Verify"
         assert r["stack_action"] == "stay"
         assert "drained from queue" not in (r.get("investigation_focus") or "")
 
@@ -1104,15 +1109,15 @@ class TestDairPivotQueueDrain:
         l.configure("DRAIN", str(tmp_path / "trace.json"))
         # Earlier entry queued 10.0.4.99…
         l.record_dair_call(
-            current_phase="Scan", phase_rationale="prior",
-            transition_recommended=True, next_phase="Triage",
+            current_phase="Scope", phase_rationale="prior",
+            transition_recommended=True, next_phase="Verify",
             transition_rationale="prior push", stack_action="push",
             investigation_focus="Triage 10.0.4.5",
             pending_pivots=["10.0.4.99"],
         )
         # …and a subsequent Triage entry already touched it.
         l.record_dair_call(
-            current_phase="Triage", phase_rationale="pivot triage",
+            current_phase="Verify", phase_rationale="pivot triage",
             transition_recommended=False, next_phase="",
             transition_rationale="", stack_action="stay",
             investigation_focus="Triage pivot host 10.0.4.99",
@@ -1135,7 +1140,7 @@ class TestDairPivotQueueDrain:
 
 _SCAN_STAY_EMPTY_FOCUS = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Scan", "phase_rationale": "Continuing sweep",'
+    '{"current_phase": "Scope", "phase_rationale": "Continuing sweep",'
     ' "transition_recommended": false, "next_phase": "",'
     ' "transition_rationale": "",'
     ' "stack_action": "stay",'
@@ -1297,38 +1302,58 @@ class TestPhaseCoverage:
 
     def test_missing_report_phases_from_history(self, tmp_path):
         from tools.dair import missing_report_phases
-        l = self._log(tmp_path, [("Triage", "", "stay"), ("Triage", "Report", "push")])
-        assert missing_report_phases(l._entries) == ["Collect", "Analyze"]
-        l2 = self._log(tmp_path, [("Triage", "Collect", "push"), ("Collect", "Analyze", "push"),
-                                  ("Analyze", "Report", "push")])
+        l = self._log(tmp_path, [("Verify", "", "stay"), ("Verify", "Debrief", "push")])
+        assert missing_report_phases(l._entries) == ["Scope", "Collect", "Analyze"]
+        l2 = self._log(tmp_path, [("Verify", "Scope", "push"), ("Scope", "Collect", "push"),
+                                  ("Collect", "Analyze", "push"),
+                                  ("Analyze", "Debrief", "push")])
         assert missing_report_phases(l2._entries) == []
 
-    def test_scan_required_only_with_host_pivots(self, tmp_path):
+    def test_scope_is_always_required(self, tmp_path):
+        # Scope is the first activity of every pass — required whether or not a
+        # host pivot was ever declared.
         from tools.dair import missing_report_phases
-        l = self._log(tmp_path, [("Triage", "Collect", "push"), ("Collect", "Analyze", "push")])
-        l.record_dair_call("Analyze", "", False, "", "", "stay", "",
-                           candidate_pivots=[{"kind": "host", "value": "10.0.4.6",
-                                              "phase": "Analyze", "cue": "observed"}])
-        assert missing_report_phases(l._entries) == ["Scan"]
+        l = self._log(tmp_path, [("Verify", "Collect", "push"), ("Collect", "Analyze", "push")])
+        assert missing_report_phases(l._entries) == ["Scope"]
+
+    def test_recover_required_when_a_malicious_ioc_is_recorded(self, tmp_path):
+        from tools.dair import missing_report_phases
+        l = self._log(tmp_path, [("Verify", "Scope", "push"), ("Scope", "Collect", "push"),
+                                 ("Collect", "Analyze", "push")])
+        ev = l.record_tool_call("ez.recmd_hive SAM", True, False, 0, 0)
+        l.record_ioc("account", "svc_backup", "svc_backup", "malicious", [], [ev])
+        assert missing_report_phases(l._entries) == ["Recommend"]
+        l.record_dair_call("Analyze", "", True, "Recommend", "", "push", "")
+        assert missing_report_phases(l._entries) == []
+
+    def test_stop_verdict_exempts_the_loop(self, tmp_path):
+        from tools.dair import missing_report_phases
+        from tests.dair_helpers import record_verdict
+        l = self._log(tmp_path, [("Verify", "", "stay")])
+        record_verdict(l, verdict="stop", classification="false_positive")
+        assert missing_report_phases(l._entries) == []
 
     def test_live_monitoring_trace_exempt(self, tmp_path):
         from tools.dair import missing_report_phases
-        l = self._log(tmp_path, [("Triage", "Report", "push")])
+        l = self._log(tmp_path, [("Verify", "Debrief", "push")])
         l.record_tool_call("<py>:monitor_start_investigation INV-001", True, False, 0, 0)
         assert missing_report_phases(l._entries) == []
 
-    def test_report_push_overridden_to_collect(self, tmp_path, monkeypatch):
-        # DAIR backend answers Report from Triage; the server overrides to
-        # Collect and persists the override for the audit trail.
+    def test_debrief_push_overridden_to_the_missing_waypoint(self, tmp_path, monkeypatch):
+        # DAIR backend answers Debrief straight from Scope; the server overrides
+        # to the first waypoint never entered and persists the override.
         import tools.dair as D
         from core.execution_log import ExecutionLog
         from unittest.mock import patch
         l = ExecutionLog()
         l.configure("PHASECOV2", str(tmp_path / "trace.json"), save_session=False)
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        from tests.dair_helpers import record_verdict
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
+        record_verdict(l)
+        l.record_phase_transition("Scope", "verify_continue")
         l.record_finding("x present", "SUSPECTED", "t")     # non-zero findings
-        raw = ('RESULT:\n{"assessment": {"current_phase": "Triage", '
-               '"transition_recommended": true, "next_phase": "Report", '
+        raw = ('RESULT:\n{"assessment": {"current_phase": "Scope", '
+               '"transition_recommended": true, "next_phase": "Debrief", '
                '"stack_action": "push", "phase_rationale": "done", '
                '"transition_rationale": "wrap up", "directives": {"priority_tools": []}}}')
         with patch("core.execution_log.log", l), \
@@ -1336,10 +1361,10 @@ class TestPhaseCoverage:
                                                    "input_tokens": 1, "output_tokens": 1}):
             r = D.dair_assess("summary", "[]", "ctx")
         assert r["next_phase"] == "Collect" and r["stack_action"] == "push"
-        assert r["server_override"]["kind"] == "report_refused_phase_coverage"
+        assert r["server_override"]["kind"] == "debrief_refused_phase_coverage"
         assert "Collect, Analyze" in r["server_override"]["detail"]
         e = [x for x in l._entries if x.get("type") == "dair_call"][-1]
-        assert e["server_override"]["kind"] == "report_refused_phase_coverage"
+        assert e["server_override"]["kind"] == "debrief_refused_phase_coverage"
 
     def test_report_allowed_after_full_cycle(self, tmp_path):
         import tools.dair as D
@@ -1347,29 +1372,28 @@ class TestPhaseCoverage:
         from unittest.mock import patch
         l = ExecutionLog()
         l.configure("PHASECOV3", str(tmp_path / "trace.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l, to="Analyze")
         l.record_finding("x present", "SUSPECTED", "t")
         raw = ('RESULT:\n{"assessment": {"phase_rationale": "Review phase", "current_phase": "Analyze", '
-               '"transition_recommended": true, "next_phase": "Report", '
+               '"transition_recommended": true, "next_phase": "Debrief", '
                '"stack_action": "push", "directives": {"priority_tools": []}}}')
         with patch("core.execution_log.log", l), \
              patch.object(D, "_ask", return_value={"success": True, "raw": raw,
                                                    "input_tokens": 1, "output_tokens": 1}):
             r = D.dair_assess("summary", "[]", "ctx")
-        assert r["next_phase"] == "Report" and not r.get("server_override")
+        assert r["next_phase"] == "Debrief" and not r.get("server_override")
 
     def test_pre_report_blocks_on_phase_coverage(self, tmp_path):
         from tools.reasoning import reason_pre_report_check
         from unittest.mock import patch
-        l = self._log(tmp_path, [("Triage", "Report", "push")])
+        l = self._log(tmp_path, [("Verify", "Debrief", "push")])
         l.record_reason_call("reason_plan", True, "plan", {})
         l.record_reason_call("reason_synthesize", True, "ok", {})
         l.record_finding("x present", "SUSPECTED", "t")
         with patch("core.execution_log.log", l):
             r = reason_pre_report_check()
         assert r["ready_to_report"] is False
-        assert any("never entered Collect, Analyze" in i for i in r["blocking_issues"])
+        assert any("never entered Scope, Collect, Analyze" in i for i in r["blocking_issues"])
 
 
 class TestPhaseLedgerTrust:
@@ -1386,31 +1410,32 @@ class TestPhaseLedgerTrust:
         # recommended push — an asserted stack, not a transition
         l.record_dair_call("Collect", "", False, "", "", "stay", "")
         l.record_dair_call("Analyze", "", False, "", "", "stay", "")
-        assert missing_report_phases(l._entries) == ["Collect", "Analyze"]
+        assert missing_report_phases(l._entries) == ["Scope", "Collect", "Analyze"]
 
     def test_backend_recommended_pushes_count(self, tmp_path):
         from core.execution_log import ExecutionLog
         from tools.dair import missing_report_phases
         l = ExecutionLog()
         l.configure("LEDGER-T2", str(tmp_path / "trace.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze")):
-            l.record_dair_call(cur, "", True, nxt, "", "push", "")
+        dair_cycle(l, to="Analyze")
         assert missing_report_phases(l._entries) == []
         # a push WITHOUT transition_recommended does not count
         l2 = ExecutionLog()
         l2.configure("LEDGER-T3", str(tmp_path / "t3.json"), save_session=False)
-        l2.record_dair_call("Triage", "", False, "Collect", "", "push", "")
+        l2.record_dair_call("Verify", "", False, "Collect", "", "push", "")
         assert "Collect" in missing_report_phases(l2._entries)
 
-    def test_max_pass_cap_self_correction_counts_collect(self, tmp_path):
+    def test_max_pass_cap_self_correction_enters_no_waypoint(self, tmp_path):
+        # The cap no longer implies a manual push: the Verify gate is left by
+        # the recorded verdict, so the self-correction alone enters nothing.
         from core.execution_log import ExecutionLog
         from tools.dair import missing_report_phases
         l = ExecutionLog()
         l.configure("LEDGER-T4", str(tmp_path / "trace.json"), save_session=False)
-        l.record_dair_call("Triage", "", True, "Analyze", "", "push", "")
+        l.record_dair_call("Verify", "", True, "Analyze", "", "push", "")
         l.record_self_correction(trigger="dair_max_pass_cap", prior_belief="stay x3",
-                                 new_belief="push Collect")
-        assert missing_report_phases(l._entries) == []
+                                 new_belief="record the verdict")
+        assert missing_report_phases(l._entries) == ["Scope", "Collect"]
 
     def test_failed_monitor_call_does_not_exempt(self, tmp_path):
         from core.execution_log import ExecutionLog
@@ -1419,7 +1444,7 @@ class TestPhaseLedgerTrust:
         l.configure("LEDGER-T5", str(tmp_path / "trace.json"), save_session=False)
         l.record_tool_call("<py>:monitor_start_investigation INV-001", False, False, 1, 0)
         assert _is_live_monitoring_trace(l._entries) is False
-        assert missing_report_phases(l._entries) == ["Collect", "Analyze"]
+        assert missing_report_phases(l._entries) == ["Scope", "Collect", "Analyze"]
 
 
 class TestFix6WorkOrderAdvanceGate:
@@ -1437,7 +1462,7 @@ class TestFix6WorkOrderAdvanceGate:
         from core.execution_log import ExecutionLog
         from unittest.mock import patch
         l = ExecutionLog(); l.configure("WO6", str(tmp_path / "trace.json"), save_session=False)
-        for cur, nxt in (("Triage", "Collect"),):
+        for cur, nxt in (("Verify", "Collect"),):
             l.record_dair_call(cur, "", True, nxt, "", "push", "")
         # prior Collect work order prescribed ez.pecmd + a source disposition target
         l.record_dair_call("Collect", "", False, "", "", "stay", "",
@@ -1456,7 +1481,7 @@ class TestFix6WorkOrderAdvanceGate:
         from core.execution_log import ExecutionLog
         from unittest.mock import patch
         l = ExecutionLog(); l.configure("WO6b", str(tmp_path / "trace.json"), save_session=False)
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         l.record_dair_call("Collect", "", False, "", "", "stay", "",
                            directives={"priority_tools": ["ez.pecmd"]})
         l.record_disposition("tool", "ez.pecmd", "inapplicable")     # settled
@@ -1475,8 +1500,8 @@ class TestFix6WorkOrderAdvanceGate:
         case = tmp_path / "CASE"; (case / "evidence").mkdir(parents=True); (case / "analysis").mkdir()
         (case / "evidence" / "disk.E01").write_text("x")
         l = ExecutionLog(); l.configure("EV", str(case / "analysis" / "trace.json"), save_session=False)
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
-        raw = ('RESULT:\n{"assessment": {"phase_rationale": "Review phase", "current_phase": "Triage", "stack_action": "stay", "transition_recommended": false, '
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
+        raw = ('RESULT:\n{"assessment": {"phase_rationale": "Review phase", "current_phase": "Verify", "stack_action": "stay", "transition_recommended": false, '
                '"directives": {"priority_tools": ["vol.pstree", "net.tcpdump_read", "ez.mftecmd"]}}}')
         with patch("core.execution_log.log", l), \
              patch.object(D, "_ask", return_value={"success": True, "raw": raw,
@@ -1502,7 +1527,7 @@ class TestLayer3LifecycleBackfill:
         from core.execution_log import ExecutionLog
         from unittest.mock import patch
         l = ExecutionLog(); l.configure("L3", str(tmp_path / "trace.json"), save_session=False)
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         l.record_finding("x present", "SUSPECTED", "t")     # some finding, no lifecycle coverage
         with patch("core.execution_log.log", l), \
              patch.object(D, "_ask", return_value={"success": True, "raw": self._raw_stay(),
@@ -1517,7 +1542,7 @@ class TestLayer3LifecycleBackfill:
         from core.execution_log import ExecutionLog
         from unittest.mock import patch
         l = ExecutionLog(); l.configure("L3b", str(tmp_path / "trace.json"), save_session=False)
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         # examine every phase so coverage is complete -> nothing to backfill
         for cmd in ("misc.parse_scheduled_tasks /x/Tasks", "EvtxECmd Security 4672 4728",
                     "EvtxECmd Security 4624 logon type 10", "PECmd -d /Prefetch",
@@ -1535,7 +1560,7 @@ class TestLayer3LifecycleBackfill:
         from core.execution_log import ExecutionLog
         from unittest.mock import patch
         l = ExecutionLog(); l.configure("L3c", str(tmp_path / "trace.json"), save_session=False)
-        l.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+        l.record_dair_call("Verify", "", True, "Collect", "", "push", "")
         raw = ('RESULT:\n{"assessment": {"phase_rationale": "Review phase", "current_phase": "Collect", "stack_action": "stay", '
                '"transition_recommended": false, "directives": {"priority_tools": ["ez.mftecmd"]}}}')
         with patch("core.execution_log.log", l), \
@@ -1550,7 +1575,7 @@ class TestLayer3LifecycleBackfill:
 
 _TRIAGE_DONE_EMPTY = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Triage", "phase_rationale": "All IOC challenges resolved",'
+    '{"current_phase": "Verify", "phase_rationale": "All IOC challenges resolved",'
     ' "transition_recommended": false, "next_phase": "", "transition_rationale": "",'
     ' "stack_action": "stay", "investigation_focus": "done",'
     ' "verification_challenges": [], "recommended_actions": [],'
@@ -1559,7 +1584,7 @@ _TRIAGE_DONE_EMPTY = (
 
 _TRIAGE_OPEN_CHALLENGE = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Triage", "phase_rationale": "Still verifying",'
+    '{"current_phase": "Verify", "phase_rationale": "Still verifying",'
     ' "transition_recommended": false, "next_phase": "", "transition_rationale": "",'
     ' "stack_action": "stay", "investigation_focus": "verify",'
     ' "verification_challenges": [{"claim": "x.exe", "challenge_method": "strings.stat_file",'
@@ -1569,28 +1594,28 @@ _TRIAGE_OPEN_CHALLENGE = (
 
 
 class TestPhaseOEmptyWorkOrder:
-    def test_triage_verification_done_advances_to_collect(self):
-        # O-A1: an empty Triage work order with a genuine (parsed) assessment and
-        # no open challenge = verification done -> ADVANCE to Collect, never
-        # backfill collection into Triage.
+    def test_verification_done_asks_for_the_verdict(self):
+        # An empty Verify work order with a genuine (parsed) assessment and no
+        # open challenge = verification done -> the work order is the verdict;
+        # collection is never backfilled into Verify.
         r = _run(_claude_ctx, _TRIAGE_DONE_EMPTY)
-        assert r["next_phase"] == "Collect"
-        assert r["stack_action"] == "push"
-        assert (r.get("server_override") or {}).get("kind") == "triage_verification_complete"
+        assert r["stack_action"] == "stay"
+        assert (r.get("server_override") or {}).get("kind") == "verdict_required"
+        assert r["directives"]["priority_tools"] == ["dair.verify"]
 
     def test_triage_open_challenge_does_not_advance(self):
         # An open verification challenge means verification is NOT complete —
         # Triage must not be read as done.
         r = _run(_claude_ctx, _TRIAGE_OPEN_CHALLENGE)
         assert r["stack_action"] == "stay"
-        assert (r.get("server_override") or {}).get("kind") != "triage_verification_complete"
+        assert (r.get("server_override") or {}).get("kind") != "verdict_required"
 
 
 # ── Fix (a): Triage points to Collect but says stay → coerce push ─────────────
 
 _TRIAGE_POINTS_COLLECT = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Triage", "phase_rationale": "Pre-plan done; collection next",'
+    '{"current_phase": "Verify", "phase_rationale": "Pre-plan done; collection next",'
     ' "transition_recommended": false, "next_phase": "Collect", "transition_rationale": "",'
     ' "stack_action": "stay", "investigation_focus": "collect",'
     ' "verification_challenges": [], "recommended_actions": [],'
@@ -1599,7 +1624,7 @@ _TRIAGE_POINTS_COLLECT = (
 
 _TRIAGE_POINTS_COLLECT_OPEN_CH = (
     'DAIR_ASSESSMENT:\n'
-    '{"current_phase": "Triage", "phase_rationale": "Collection next but verifying",'
+    '{"current_phase": "Verify", "phase_rationale": "Collection next but verifying",'
     ' "transition_recommended": false, "next_phase": "Collect", "transition_rationale": "",'
     ' "stack_action": "stay", "investigation_focus": "collect",'
     ' "verification_challenges": [{"claim": "x.exe", "challenge_method": "strings.stat_file",'
@@ -1609,21 +1634,21 @@ _TRIAGE_POINTS_COLLECT_OPEN_CH = (
 
 
 class TestFixATriagePointsToCollect:
-    def test_triage_next_collect_stay_is_pushed(self):
-        # DAIR points to Collect (its own next_phase) but the model kept stay,
-        # verification complete → coerce the push so collection runs IN Collect,
-        # not under a single Triage frame.
+    def test_verify_pointing_at_the_loop_is_held_for_the_verdict(self):
+        # DAIR points past Verify (its own next_phase) while keeping stay,
+        # verification complete → the verdict is what moves the phase; the
+        # model's collection tools wait behind dair.verify.
         r = _run(_claude_ctx, _TRIAGE_POINTS_COLLECT)
-        assert r["next_phase"] == "Collect"
-        assert r["stack_action"] == "push"
-        assert (r.get("server_override") or {}).get("kind") == "triage_points_to_collect"
+        assert r["stack_action"] == "stay"
+        assert (r.get("server_override") or {}).get("kind") == "verdict_required"
+        assert r["directives"]["priority_tools"][0] == "dair.verify"
 
     def test_open_challenge_blocks_the_coercion(self):
         # A Triage that still has an open verification challenge is never pushed
         # out early, even when it points to Collect.
         r = _run(_claude_ctx, _TRIAGE_POINTS_COLLECT_OPEN_CH)
         assert r["stack_action"] == "stay"
-        assert (r.get("server_override") or {}).get("kind") != "triage_points_to_collect"
+        assert (r.get("server_override") or {}).get("kind") != "verdict_required"
 
 
 # ── Fix (b): external IP / forced principal pivot even at Triage ──────────────
@@ -1634,7 +1659,7 @@ class TestFixBTriageExternalPivot:
         from tools.dair import dair_assess
         l = ExecutionLog()
         l.configure("XPHASE-B", str(tmp_path / "trace.json"))
-        stack = json.dumps([{"phase": "Triage", "entry_reason": "open", "depth": 0}])
+        stack = json.dumps([{"phase": "Verify", "entry_reason": "open", "depth": 0}])
         with patch("core.execution_log.log", l), _claude_ctx(_ASSESSMENT_STAY):
             return dair_assess(summary, phase_stack=stack,
                                case_context="Host rd-01 (10.0.6.11)", **kw)

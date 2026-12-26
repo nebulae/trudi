@@ -33,9 +33,9 @@ class TestParseResultBlock:
     # returns the requested object with no RESULT: header. DAIR read that as an
     # empty assessment and reason.* stored the raw JSON as the conclusion.
     def test_bare_object_without_header(self):
-        raw = '{"schema_version": 1, "rationale": "r", "assessment": {"current_phase": "Triage"}}'
+        raw = '{"schema_version": 1, "rationale": "r", "assessment": {"current_phase": "Verify"}}'
         obj, path = LP.parse_result_block(raw)
-        assert obj["assessment"]["current_phase"] == "Triage" and path == "result_json"
+        assert obj["assessment"]["current_phase"] == "Verify" and path == "result_json"
         assert LP.strip_result_block(raw) == ""
 
     def test_bare_fenced_object_after_prose(self):
@@ -142,7 +142,7 @@ class TestTitusDairAnswer:
         assert obj["n"] == 'a"bé\\c'
 
     def test_bare_object_missing_its_root_brace_is_salvaged(self):
-        raw = ('{"schema_version": 1, "assessment": {"current_phase": "Triage", '
+        raw = ('{"schema_version": 1, "assessment": {"current_phase": "Verify", '
                '"notes": "HKLM\\SOFTWARE\\X", "directives": {"priority_tools": ["ez.pecmd"]}}')
         obj, _ = LP.parse_result_block(raw)
         assert obj["assessment"]["directives"]["priority_tools"] == ["ez.pecmd"]

@@ -627,7 +627,7 @@ class TestResultBlockFirst:
         assert e["cite_verdict"] == "UNCITED_CLAIMS_PRESENT"
 
     def test_synthesize_blockers_from_result(self, pull_env):
-        pull_env["log"].record_dair_call("Report", "", False, "", "", "stay", "")
+        pull_env["log"].record_dair_call("Debrief", "", False, "", "", "stay", "")
         ans = ('LOGICAL GAPS — none.\nRESULT:\n{"blockers": ["AV finding uncorroborated"], '
                '"under_tiered": ["F2 deserves CONFIRMED"], "advisories": ["note"]}')
         with patch("httpx.post", MagicMock(side_effect=[_http(ans)])):
@@ -880,7 +880,7 @@ class TestVankoFollowUps:
         from tools.reasoning import _synthesize_citable_ids
         log = pull_env["log"]
         cid = pull_env["cid"]
-        log.record_dair_call("Report", "", False, "", "", "stay", "")
+        log.record_dair_call("Debrief", "", False, "", "", "stay", "")
         f = log.record_finding("defaultprinter created", "LIKELY", "ez.evtxecmd", linked_call_id=cid,
                                claim={"kind": "positive", "category": "persistence", "act": "account_creation",
                                       "session_binding_call_ids": [cid], "transfer_call_ids": [77]})

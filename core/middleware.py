@@ -21,10 +21,18 @@ DAIR_GATE_ALLOWLIST = frozenset({
     "misc_write_final_report",
     "misc_record_agent_message",
     "misc_record_self_correction",
-    # Typed dispositions are bookkeeping, not evidence: legal in Report, where
+    # Typed dispositions are bookkeeping, not evidence: legal in Debrief, where
     # pre_report_check surfaces the leads/sources/tools that need settling.
     "misc_record_disposition", "record_disposition",
     "misc_record_ioc", "record_ioc", "misc_list_iocs", "list_iocs",
+    # Response recommendations are bookkeeping too (never executed), and the
+    # DAIR decision / status tools are the director's own typed records.
+    "misc_record_recommendation", "record_recommendation",
+    "dair_verify", "dair_exit_decision", "dair_scope_status",
+    # Debrief's own inputs to synthesis: computed from the trace, they touch no
+    # evidence, so calling them in Debrief must not move the phase (2026-11-10
+    # VANKO: coverage.report flipped Debrief→Collect).
+    "coverage_report", "attribution_attribute_actors",
     "misc_serve_dashboard",
     # Phase director itself
     "dair_assess",
@@ -52,7 +60,7 @@ DAIR_GATE_ALLOWLIST = frozenset({
     "accuracy_export_report",
     "correlate_mitre_validate",
     # Produced-output readers — they read parsed output only (never evidence),
-    # so they are phase-free: legal in Report to ground citations while writing.
+    # so they are phase-free: legal in Debrief to ground citations while writing.
     "read_output",
     "read_mail",
     # Pre-flight reads that run before the first dair_assess
@@ -65,9 +73,11 @@ DAIR_GATE_ALLOWLIST = frozenset({
 # The gate reads DAIR's own phase state (the execution log maintains
 # _current_phase via DAIR transitions), not a tool counter. Forensics are allowed
 # pre-plan (before DAIR engages) and in any active evidence phase; blocked only in
-# Report, where DAIR has decided the investigation is converging — new evidence
-# then requires a DAIR-directed return to a collection phase.
-_DAIR_ACTIVE_PHASES = frozenset({"Triage", "Collect", "Analyze", "Scan"})
+# Debrief, where DAIR has decided the investigation is converging — new evidence
+# then requires a DAIR-directed return to the response actions loop.
+from core.dair_phases import (ACTIVE_PHASES as _DAIR_ACTIVE_PHASES, COLLECT as _COLLECT,
+                              DEBRIEF as _DEBRIEF, ANALYZE as _ANALYZE,
+                              RECOMMEND as _RECOMMEND)
 DAIR_WINDOW = 20       # retained for backward-compat imports; no longer used by the gate
 
 # ── DAIR engagement nudge (phase-boundary, counter-free) ────────────────────
@@ -79,7 +89,7 @@ DAIR_WINDOW = 20       # retained for backward-compat imports; no longer used by
 # instead — no call counters (a windowed counter is the retired DAIR_WINDOW
 # friction: long legitimate batches age out mid-work-order):
 #
-#   Triage (DAIR not yet engaged, _current_phase == ""):
+#   Verify (DAIR not yet engaged, _current_phase == ""):
 #     baseline collection        → allow + standing protocol notice (a session
 #                                  that never STARTS the ritual would otherwise
 #                                  stay in baseline freedom forever — observed
@@ -87,15 +97,15 @@ DAIR_WINDOW = 20       # retained for backward-compat imports; no longer used by
 #                                  48 calls, no hypothesize, tcpdump_read x38)
 #     after reason_hypothesize   → notice: finish the ritual (reason.plan → dair)
 #     after reason_plan          → BLOCK forensic tools: call dair_assess to
-#                                  enter Collect. Measured 2026-08-28: 10/11
+#                                  engage the director. Measured 2026-08-28: 10/11
 #                                  compliant historical runs make ZERO MCP
 #                                  forensic calls between plan and first dair,
 #                                  so this boundary never fires on a compliant
 #                                  driver. dair/reason/record tools are
 #                                  allowlisted — the way forward is always open.
-#   Engaged (Triage/Collect/Analyze/Scan): allow — DAIR directs via its own
-#     directives; Report blocking stays with the existing phase gate above.
-#   Analyze/Scan with zero recorded findings: advisory finding_notice
+#   Engaged (Verify/Scope/Collect/Analyze/Recommend): allow — DAIR directs via
+#     its own directives; Debrief blocking stays with the phase gate above.
+#   Analyze/Recommend with zero recorded findings: advisory finding_notice
 #     (time-throttled) — analysis that is never recorded cannot reach the report.
 DAIR_NUDGE_ENABLED = (os.environ.get("TRUDI_DAIR_NUDGE") or "1").strip().lower() not in (
     "0", "off", "false", "none")
@@ -115,7 +125,7 @@ _DAIR_CALL_SHAPE = (
 
 
 class _RitualState:
-    """Incremental view of the trace's Triage-ritual facts. Per-process; a
+    """Incremental view of the trace's opening-ritual facts. Per-process; a
     trace reset (new case / shorter entry list) clears it."""
     def __init__(self) -> None:
         self.scanned_idx = 0
@@ -156,19 +166,19 @@ def _nudge_decision(tool_name: str) -> tuple[str, str]:
         from core.execution_log import log
         phase = getattr(log, "_current_phase", "") or ""
         if phase:
-            return "allow", ""            # engaged: DAIR directs; Report handled above
+            return "allow", ""            # engaged: DAIR directs; Debrief handled above
         _scan_ritual()
         if _ritual.has_plan:
             return "block", (
-                "DAIR PROTOCOL: Triage is complete (reason.plan recorded) but "
+                "DAIR PROTOCOL: the opening ritual is complete (reason.plan recorded) but "
                 "DAIR has not been engaged. Call " + _DAIR_CALL_SHAPE + " to "
-                "receive the Collect work order before any further forensic "
+                "receive the Verify & Triage work order before any further forensic "
                 "tools. Findings cannot be recorded until DAIR is engaged "
                 "(gate dair_required)."
             )
         if _ritual.has_hypothesize:
             return "notice", (
-                "DAIR PROTOCOL: Triage ritual in progress — after the baseline "
+                "DAIR PROTOCOL: Verify ritual in progress — after the baseline "
                 "batch, run reason.plan(case_description=..., "
                 "evidence_available=..., case_question=...), then "
                 + _DAIR_CALL_SHAPE + ". Findings cannot be recorded until DAIR "
@@ -177,7 +187,7 @@ def _nudge_decision(tool_name: str) -> tuple[str, str]:
         # Ritual not yet started: standing notice on every forensic result —
         # persistent instruction pressure, no counter, no block.
         return "notice", (
-            "DAIR PROTOCOL: the Triage ritual has not started. After the "
+            "DAIR PROTOCOL: the Verify ritual has not started. After the "
             "baseline batch: (1) reason.hypothesize(hypothesis_kind="
             "\"case_question\", observation=<the case question>), then "
             "(2) reason.plan(case_description=..., evidence_available=..., "
@@ -189,13 +199,14 @@ def _nudge_decision(tool_name: str) -> tuple[str, str]:
 
 
 def _finding_nudge() -> str:
-    """Advisory, phase-conditioned: in Analyze/Scan with zero recorded findings."""
+    """Advisory, phase-conditioned: in Analyze/Recommend (the investigation
+    has been collected and is being reasoned over) with zero recorded findings."""
     if not DAIR_NUDGE_ENABLED:
         return ""
     try:
         from core.execution_log import log
         phase = getattr(log, "_current_phase", "") or ""
-        if phase not in ("Analyze", "Scan"):
+        if phase not in (_ANALYZE, _RECOMMEND):
             return ""
         _scan_ritual()
         if _ritual.findings:
@@ -211,6 +222,65 @@ def _finding_nudge() -> str:
             f"linked_call_id=<this call's _trudi_call_id>, claim_kind=..., "
             f"category=..., act=..., input_call_ids=[...]). Analysis that is "
             f"never recorded cannot reach the report."
+        )
+    except Exception:
+        return ""
+
+
+# ── Verify-gate advisory (work-order-aware, counter-free) ────────────────────
+# Verify & Triage decides ONE thing — is the detection a real incident — with a
+# handful of targeted lookups. 2026-11-10 VANKO: one director call, then 41 tool
+# calls in Verify (a second profile's hive, FTP-server files, chat stores)
+# before the verdict; collection had moved into the gate. This rides the result
+# of a forensic tool that is NOT in the Verify work order and says where that
+# work belongs. Advisory only, time-throttled; it never blocks (a lookup the
+# verdict genuinely needs must stay possible) and never fires before DAIR is
+# engaged, on mount / job-polling plumbing, or on a live-monitoring trace.
+_VERIFY_NOTICE_INTERVAL_S = 120.0
+_VERIFY_PLUMBING_PREFIXES = ("ewf_", "img_", "hash_", "enrich_")
+_verify_notice_state = {"last": 0.0}
+
+
+def _verify_gate_nudge(tool_name: str) -> str:
+    if not DAIR_NUDGE_ENABLED:
+        return ""
+    if (tool_name.startswith(_NUDGE_SKIP_PREFIXES + _VERIFY_PLUMBING_PREFIXES)
+            or tool_name.endswith(_NUDGE_SKIP_SUFFIXES)):
+        return ""
+    try:
+        from core.execution_log import log
+        from core.dair_phases import VERIFY, canonical
+        if canonical(getattr(log, "_current_phase", "") or "") != VERIFY:
+            return ""
+        entries = log._entries
+        dairs = [e for e in entries if e.get("type") == "dair_call"]
+        if not dairs:
+            return ""                      # not engaged yet: the ritual nudge owns this
+        from core.evidence_kinds import is_live_monitoring_trace
+        if is_live_monitoring_trace(entries):
+            return ""
+        from tools._gates.work_order import _item_tool, _display
+        from tools.dair import _phase_work_order
+        mine = _display(tool_name)
+        for item in _phase_work_order(entries, VERIFY):
+            name = _display((_item_tool(item).split("(", 1)[0].split() or [""])[0])
+            # a family prefix in the work order (ez.recmd) covers ez.recmd_hive
+            if name and (mine == name or mine.startswith(name + "_")
+                         or name.startswith(mine + "_")):
+                return ""
+        now = time.monotonic()
+        if now - _verify_notice_state["last"] < _VERIFY_NOTICE_INTERVAL_S:
+            return ""
+        _verify_notice_state["last"] = now
+        return (
+            f"VERIFY GATE: {mine} is not in the Verify work order. Verify & Triage "
+            f"decides one thing — is the detection a real incident — from a few "
+            f"targeted lookups; sweeping, collection and analysis belong to the "
+            f"response actions loop AFTER the verdict. Finish the open challenges, "
+            f"then record the verdict: dair.verify(verdict=\"continue\"|\"stop\"|"
+            f"\"defer\", risk=..., premise=..., rationale=..., evidence_call_ids=[...]). "
+            f"If the verdict really needs this lookup, call dair_assess so the "
+            f"director adds it to the work order."
         )
     except Exception:
         return ""
@@ -368,7 +438,7 @@ from core.forensic_binaries import (  # noqa: F401
 def _report_phase() -> bool:
     try:
         from core.execution_log import log
-        return (getattr(log, "_current_phase", "") or "") == "Report"
+        return (getattr(log, "_current_phase", "") or "") == _DEBRIEF
     except Exception:
         return False
 
@@ -384,7 +454,7 @@ def _gate_decision() -> tuple[bool, str]:
             return False, "cold start (DAIR not yet engaged)"
         if phase in _DAIR_ACTIVE_PHASES:
             return False, f"active DAIR phase ({phase})"
-        # Report (or any non-active phase): the investigation is converging.
+        # Debrief (or any non-active phase): the investigation is converging.
         return True, (f"investigation is in the {phase} phase — call dair_assess to "
                       f"return to a collection phase before running more forensic tools")
     except Exception:
@@ -654,25 +724,30 @@ class NarrationMiddleware(Middleware):
         if tool_name not in DAIR_GATE_ALLOWLIST:
             should_block, reason = _gate_decision()
             # A CORRECTION of an existing finding (supersedes=<cid>) is
-            # report-phase work — re-tiering, dropping an unprovable field —
-            # and must not be refused in Report; only NEW findings are.
+            # debrief-phase work — re-tiering, dropping an unprovable field —
+            # and must not be refused in Debrief; only NEW findings are.
             if (should_block and tool_name.endswith(("record_finding", "submit_finding"))
                     and args.get("supersedes")):
-                should_block, reason = False, "finding correction (supersedes) allowed in Report"
-            if (should_block and _report_phase()
-                    and not tool_name.endswith(("record_finding", "submit_finding"))):
-                # Report work that needs evidence goes to Collect (above Report,
-                # so a DAIR pop resumes it) instead of a refusal plus a manual
-                # dair_assess round trip.
+                should_block, reason = False, "finding correction (supersedes) allowed in Debrief"
+            if should_block and _report_phase():
+                # Debrief work that needs evidence — a forensic tool, or a NEW
+                # finding — goes to Collect (above Debrief, so a DAIR pop resumes
+                # it) instead of a refusal plus a manual dair_assess round trip.
+                # This is the ONLY way Debrief is left for follow-up: the phase
+                # moves when evidence work starts, not when a check says "not
+                # ready" (a disposition-only fix never leaves Debrief).
                 try:
                     from core.execution_log import log
-                    log.record_phase_transition("Collect", "report_follow_up", trigger=tool_name)
+                    _is_finding = tool_name.endswith(("record_finding", "submit_finding"))
+                    log.record_phase_transition(_COLLECT, "debrief_follow_up", trigger=tool_name)
                     notices.append(("phase_transition",
-                                    f"Report -> Collect: {tool_name} is evidence work. Finish it, "
-                                    f"then dair_assess with stack_action='pop' to resume Report."))
+                                    f"Debrief -> Collect: {tool_name} is "
+                                    f"{'a new finding' if _is_finding else 'evidence work'}. "
+                                    "Finish the follow-up, then call dair_assess again with "
+                                    "the results and follow its guidance back to Debrief."))
                     should_block = False
                 except Exception as _pt:
-                    print(f"[TRUDI WARN] report->collect transition failed: {_pt}", file=sys.stderr)
+                    print(f"[TRUDI WARN] debrief->collect transition failed: {_pt}", file=sys.stderr)
             if should_block:
                 # Record the block so a blocked-then-dropped tool is auditable.
                 try:
@@ -709,6 +784,9 @@ class NarrationMiddleware(Middleware):
             fmsg = _finding_nudge()
             if fmsg:
                 notices.append(("finding_notice", fmsg))
+            vmsg = _verify_gate_nudge(tool_name)
+            if vmsg:
+                notices.append(("verify_notice", vmsg))
 
         if "_note" in (context.message.arguments or {}):
             new_message = context.message.model_copy(update={"arguments": args})
@@ -729,6 +807,17 @@ class NarrationMiddleware(Middleware):
             _tool_token = _cur_tool.set(tool_name)
         except Exception:
             _cur_tool, _tool_token = None, None
+        # The invocation itself (arguments as passed, one id for every entry it
+        # writes) — what the replay script repeats. Never reset: the context
+        # is per request, and a background job keeps its own copy.
+        try:
+            import uuid as _uuid
+            from core.execution_log import current_mcp_call as _cur_call, replay_args as _rargs
+            _a, _trunc = _rargs(args)
+            _cur_call.set({"seq": _uuid.uuid4().hex[:12], "args": _a,
+                           "args_truncated": _trunc})
+        except Exception:
+            pass
 
         async def _invoke(concurrent: bool):
             try:

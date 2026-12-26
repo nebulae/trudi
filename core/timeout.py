@@ -16,6 +16,7 @@ The timeout entry is also logged via `execution_log.record_call_abandoned` so
 the dashboard surfaces it as a `call_abandoned` event.
 """
 from __future__ import annotations
+import contextvars
 import functools
 import sys
 import threading
@@ -41,10 +42,14 @@ def with_tool_timeout(seconds: int, label: str | None = None) -> Callable:
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             box: dict[str, Any] = {"result": None, "error": None}
+            # A new thread starts with an empty context; carry the caller's so
+            # the trace entry written from it keeps its tool identity
+            # (mcp_tool / mcp_args — hash.file entries used to lose both).
+            ctx = contextvars.copy_context()
 
             def _runner() -> None:
                 try:
-                    box["result"] = fn(*args, **kwargs)
+                    box["result"] = ctx.run(fn, *args, **kwargs)
                 except BaseException as e:  # noqa: BLE001 — re-raised after join
                     box["error"] = e
 

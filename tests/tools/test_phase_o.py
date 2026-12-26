@@ -10,14 +10,14 @@ from unittest.mock import patch
 import pytest
 
 from core.execution_log import ExecutionLog
+from tests.dair_helpers import dair_cycle
 
 
 @pytest.fixture
 def log_with_corr(tmp_path):
     l = ExecutionLog()
     l.configure("PHASE-O", str(tmp_path / "trace.json"), save_session=False)
-    for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze")):
-        l.record_dair_call(cur, "", True, nxt, "", "push", "")
+    dair_cycle(l, to="Analyze")
     l.record_dair_call("Analyze", "", False, "", "", "stay", "")
     cid = l.record_tool_call("misc.readpst_extract -o exports/mail", True, False, 0, 0)
     l.annotate_tool_call(

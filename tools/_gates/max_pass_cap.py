@@ -1,6 +1,7 @@
-"""Gate: the Triage max-pass cap cannot override OPEN verification challenges.
+"""Gate: the Verify max-pass cap cannot override OPEN verification challenges.
 
-DAIR's third consecutive Triage/stay lets the agent force-push to Collect. That
+DAIR's third consecutive Verify/stay lets the agent force the gate (record the
+verdict). That
 override was purely agent-side, and it was used to skip concrete
 verification_challenges the backend had asked for (verified: null, with a
 named challenge_method). Operator decision: the cap may fire only when no such
@@ -205,7 +206,7 @@ def max_pass_cap_gate(log) -> dict | None:
         "gate": "max_pass_cap",
         "open_challenges": oc,
         "error": (
-            f"Triage max-pass cap refused: the latest dair_assess still carries "
+            f"Verify max-pass cap refused: the latest dair_assess still carries "
             f"{len(oc)} verification_challenge(s) with verified=null whose "
             f"challenge_method has not run ({listed}). The cap only fires when no "
             f"concrete challenge is open — run each challenge_method (they are in "
@@ -232,6 +233,6 @@ def open_challenge_issues(entries) -> list[str]:
                 f"{c['challenge_method']} (dair call {c['dair_call_id']}, verified=null). "
                 f"Run it, or record misc.record_disposition(target_kind=\"tool\", "
                 f"target_id=\"{c['challenge_method']}\", reason=\"inapplicable\"|"
-                f"\"absent_from_evidence\"), before Report."
+                f"\"absent_from_evidence\"), before Debrief."
             )
     return issues

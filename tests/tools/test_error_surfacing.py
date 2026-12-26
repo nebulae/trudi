@@ -49,7 +49,7 @@ class TestToolBodyExceptionCapture:
 
         l = _configured_log(tmp_path)
         # Engage DAIR so the gate doesn't block our test tool first.
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         mw = NarrationMiddleware()
         ctx = _build_context("dummy_tool")
 
@@ -74,27 +74,29 @@ class TestToolBodyExceptionCapture:
         # traceback head.
         assert py_entry["stderr"].startswith("Unhandled ValueError: boom")
 
-    def test_finding_correction_allowed_in_report_phase(self, tmp_path):
-        # record_finding(supersedes=…) is report-phase work.
+    def test_finding_correction_stays_in_debrief_and_a_new_finding_moves_to_contain(self, tmp_path):
+        # record_finding(supersedes=…) is Debrief work. A NEW finding is evidence
+        # work: nothing is refused — the server moves the phase and says so.
         from core.middleware import NarrationMiddleware
-        from fastmcp.exceptions import ToolError
         l = _configured_log(tmp_path)
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         mw = NarrationMiddleware()
 
         async def _ok(_ctx):
             return {"success": True}
 
         with patch("core.execution_log.log", l):
-            with pytest.raises(ToolError, match="blocked"):
-                _run_async(mw.on_call_tool(_build_context("misc_record_finding",
-                                                          {"description": "new", "confidence": "LIKELY"}), _ok))
             r = _run_async(mw.on_call_tool(_build_context("misc_record_finding",
                                                           {"description": "fix", "confidence": "SUSPECTED",
                                                            "supersedes": 12}), _ok))
-        assert isinstance(r, dict) and r.get("success") is True
-        blocked = [e for e in l._entries if e.get("type") == "tool_blocked"]
-        assert len(blocked) == 1
+            assert isinstance(r, dict) and r.get("success") is True
+            assert l._current_phase == "Debrief"
+            r2 = _run_async(mw.on_call_tool(_build_context("misc_record_finding",
+                                                           {"description": "new", "confidence": "LIKELY"}), _ok))
+        assert isinstance(r2, dict) and r2.get("success") is True
+        assert "new finding" in r2.get("phase_transition", "")
+        assert l._current_phase == "Collect"
+        assert not [e for e in l._entries if e.get("type") == "tool_blocked"]
 
     def test_input_validation_error_is_a_typed_refusal_with_arg_shapes(self, tmp_path):
         # A fastmcp/pydantic ValidationError must name
@@ -106,7 +108,7 @@ class TestToolBodyExceptionCapture:
             pass
 
         l = _configured_log(tmp_path)
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         mw = NarrationMiddleware()
         ctx = _build_context("reason_evaluate_finding",
                              {"finding": "x", "entities": "not-a-list", "input_call_ids": [1]})
@@ -129,7 +131,7 @@ class TestToolBodyExceptionCapture:
         from fastmcp.exceptions import ToolError
 
         l = _configured_log(tmp_path)
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         mw = NarrationMiddleware()
         ctx = _build_context("dummy_tool")
 
@@ -154,7 +156,7 @@ class TestToolBodyExceptionCapture:
         from core.middleware import NarrationMiddleware
 
         l = _configured_log(tmp_path)
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         mw = NarrationMiddleware()
         ctx = _build_context("slow_tool")
 
@@ -181,7 +183,7 @@ class TestToolBodyExceptionCapture:
         from core.middleware import NarrationMiddleware
 
         l = _configured_log(tmp_path)
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         before_len = len(l._entries)
         mw = NarrationMiddleware()
         ctx = _build_context("correlate_mitre_validate",
@@ -210,7 +212,7 @@ class TestToolBodyExceptionCapture:
         from core.middleware import NarrationMiddleware
 
         l = _configured_log(tmp_path)
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         before_len = len(l._entries)
         mw = NarrationMiddleware()
         ctx = _build_context("misc_export_execution_log", {"output_path": "reports/x"})
@@ -233,7 +235,7 @@ class TestToolBodyExceptionCapture:
         from core.middleware import NarrationMiddleware
 
         l = _configured_log(tmp_path)
-        l.record_dair_call("Report", "", False, "", "", "stay", "")
+        l.record_dair_call("Debrief", "", False, "", "", "stay", "")
         before_len = len(l._entries)
         mw = NarrationMiddleware()
         ctx = _build_context("misc_write_final_report")
@@ -258,7 +260,7 @@ class TestToolBodyExceptionCapture:
         from core.middleware import NarrationMiddleware
 
         l = _configured_log(tmp_path)
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         before_len = len(l._entries)
         mw = NarrationMiddleware()
         ctx = _build_context("reason_some_tool")
@@ -342,7 +344,7 @@ class TestToolBodyExceptionCapture:
         from fastmcp.exceptions import ToolError
 
         l = _configured_log(tmp_path)
-        l.record_dair_call("Triage", "", False, "", "", "stay", "")
+        l.record_dair_call("Verify", "", False, "", "", "stay", "")
         mw = NarrationMiddleware()
         ctx = _build_context("dummy_tool")
 

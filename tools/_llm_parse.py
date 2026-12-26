@@ -323,7 +323,8 @@ def validate_result(result: dict, tool: str) -> str:
 
 
 def validate_assessment(assessment: dict) -> str:
-    phases = {'Triage', 'Collect', 'Analyze', 'Scan', 'Report'}
+    from core.dair_phases import PHASES as _PHASES
+    phases = set(_PHASES)
     if not isinstance(assessment.get('current_phase'), str) or assessment['current_phase'] not in phases:
         return 'Invalid current_phase'
     for key in ('phase_rationale', 'investigation_focus', 'transition_rationale', 'next_phase'):

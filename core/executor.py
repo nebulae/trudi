@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import hashlib
 import shlex
 import time
 import asyncio
@@ -59,6 +60,32 @@ def _apply_exit_policy(result: dict, returncode: int,
         result["exit_meaning"] = meaning
 
 
+_SECRET_KEY_RE = re.compile(r"pass(word|wd)?|secret|token|api[_-]?key|credential", re.I)
+
+
+def _env_delta(env: dict | None) -> dict | None:
+    """The environment overrides a command ran with: the entries of `env` that
+    differ from this process's environment. Secret-looking values are redacted."""
+    if not env:
+        return None
+    out = {}
+    for k, v in env.items():
+        if os.environ.get(k) != v:
+            out[str(k)] = "<redacted>" if _SECRET_KEY_RE.search(str(k)) else str(v)
+    return out or None
+
+
+def _sha256_file(path: str) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
 def _log_tool(result: dict) -> None:
     """Write a tool_call trace entry for the just-run command.
 
@@ -73,6 +100,21 @@ def _log_tool(result: dict) -> None:
     # keys BEFORE the trace write so a logging failure cannot leak them.
     stdout_full = result.pop("_stdout_full", None)
     result.pop("_stdout_chars", None)
+    # Replay record (tools/_replay.py): the exact argument vector, working
+    # directory, environment overrides and a hash of the complete stdout. The
+    # display string `cmd` is " ".join(argv) and cannot be split back when an
+    # argument holds a space.
+    argv = result.pop("_argv", None)
+    argv_more = None
+    if argv and isinstance(argv[0], (list, tuple)):      # a tool that ran several commands
+        argv, argv_more = list(argv[0]), [list(a) for a in argv[1:]]
+    # The recorded stdout is the tool's own filtered result (strings.grep's
+    # matches, misc.evtx_filter's events), not what the command printed.
+    argv_filtered = bool(result.pop("_argv_filtered", False))
+    cwd = result.pop("_cwd", None)
+    env_delta = _env_delta(result.pop("_env", None))
+    stdout_sha256 = result.pop("_stdout_sha256", None)
+    stdout_file = result.pop("_stdout_file", None)
     if stdout_full is None:
         stdout_full = result.get("stdout", "")
     try:
@@ -92,6 +134,13 @@ def _log_tool(result: dict) -> None:
             stdout_full=stdout_full,
             output_path=result.get("output_path"),
             exit_meaning=result.get("exit_meaning", ""),
+            argv=argv,
+            argv_more=argv_more,
+            argv_filtered=argv_filtered,
+            cwd=cwd,
+            env_delta=env_delta,
+            stdout_sha256=stdout_sha256,
+            stdout_file=stdout_file,
         )
         result["_trudi_call_id"] = cid
     except Exception as e:
@@ -155,6 +204,7 @@ def run(
         "cmd": " ".join(cmd),
         "retries": 0,
         "progress_lines": [],
+        "_argv": list(cmd), "_cwd": cwd, "_env": env,
     }
 
     start = time.perf_counter()
@@ -169,6 +219,7 @@ def run(
         )
         _apply_exit_policy(result, proc.returncode, success_codes, exit_meanings)
 
+        result["_stdout_sha256"] = hashlib.sha256(proc.stdout).hexdigest()
         stdout = proc.stdout.decode("utf-8", errors="replace")
         stderr_raw = proc.stderr.decode("utf-8", errors="replace")
         # Complete stdout goes to the trace sidecar (popped by _log_tool);
@@ -239,6 +290,7 @@ async def run_with_progress(
         "cmd": " ".join(cmd),
         "retries": 0,
         "progress_lines": [],
+        "_argv": list(cmd),
     }
 
     start = time.perf_counter()
@@ -328,6 +380,7 @@ async def run_with_progress(
 
         await proc.wait()
 
+        result["_stdout_sha256"] = hashlib.sha256(stdout_bytes).hexdigest()
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         result["_stdout_full"] = stdout[:STDOUT_SIDECAR_CAP]
         result["_stdout_chars"] = len(stdout)
@@ -409,6 +462,8 @@ def run_with_output_file(
         "retries": 0,
         "progress_lines": [],
         "output_path": output_path,
+        "_argv": list(cmd), "_cwd": cwd, "_env": env,
+        "_stdout_file": {"path": output_path, "mode": mode},
     }
 
     start = time.perf_counter()
@@ -424,6 +479,8 @@ def run_with_output_file(
                 cwd=cwd,
             )
         _apply_exit_policy(result, proc.returncode, success_codes, exit_meanings)
+        if "a" not in mode:
+            result["_stdout_sha256"] = _sha256_file(output_path)
         result["stdout"] = f"Output written to {output_path}"
         stderr_raw = proc.stderr.decode("utf-8", errors="replace")
         result["stderr"], result["progress_lines"] = _parse_stderr(stderr_raw)

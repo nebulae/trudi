@@ -8,7 +8,7 @@ analyst confirms. The control plane — MCP-only evidence path, typed
 claims, gates, trace citability — is identical to autonomous agent mode.
 
 ```
-trudi --mode agent   # autonomous: the LLM runs the investigation to Report
+trudi --mode agent   # autonomous: the LLM runs the investigation to Debrief
 trudi --mode pilot   # analyst-driven: the LLM is the copilot, you drive
 ```
 

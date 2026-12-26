@@ -5,7 +5,7 @@ from tools._gates import max_pass_cap as mpc
 
 
 def _dair(cid, challenges):
-    return {"type": "dair_call", "call_id": cid, "current_phase": "Triage",
+    return {"type": "dair_call", "call_id": cid, "current_phase": "Verify",
             "verification_challenges": challenges}
 
 
@@ -124,7 +124,7 @@ class TestGateAndPreReport:
     def test_self_correction_wrapper_refuses_then_allows(self):
         from core.execution_log import log
         from tools.misc import record_self_correction
-        log.record_dair_call("Triage", "", False, "", "", "stay", "",
+        log.record_dair_call("Verify", "", False, "", "", "stay", "",
                              verification_challenges=[_ch("acct created", "ez.evtxecmd")])
         fn = getattr(record_self_correction, "fn", record_self_correction)
         r = fn(trigger="dair_max_pass_cap", prior_belief="stay x3", new_belief="push Collect",
@@ -149,9 +149,9 @@ class TestGateAndPreReport:
         l.record_tool_call("vol.psscan", True, False, 0, 0)
         l.record_reason_call("reason_plan", True, "plan", {})
         l.record_reason_call("reason_synthesize", True, "ok", {})
-        l.record_dair_call("Triage", "", False, "", "", "stay", "",
+        l.record_dair_call("Verify", "", False, "", "", "stay", "",
                            verification_challenges=[_ch("acct created", "ez.evtxecmd")])
-        l.record_phase_transition("Report", "test", trigger="test")
+        l.record_phase_transition("Debrief", "test", trigger="test")
         with patch("core.execution_log.log", l):
             r = reason_pre_report_check()
         assert any("verification challenge never run" in i for i in r["blocking_issues"])

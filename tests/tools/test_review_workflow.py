@@ -16,9 +16,9 @@ def case(tmp_path):
 
 
 def approve(log, limitations=None):
-    if log._current_phase != 'Report':
+    if log._current_phase != 'Debrief':
         # report tools run only in the server-recorded Report phase
-        log.record_dair_call('Triage', '', True, 'Report', '', 'push', '')
+        log.record_dair_call('Verify', '', True, 'Debrief', '', 'push', '')
     log.record_reason_call('reason_pre_report_check', True, 'READY_TO_REPORT: true', {},
                           extra={'ready_to_report': True,
                                  'readiness_fingerprint': state_fingerprint(log._entries, log._case_id),
@@ -306,7 +306,7 @@ def test_audit_policy_change_invalidates_incremental_cursor(case):
 def test_truncated_dair_cannot_advance_even_with_valid_json(case):
     import tools.dair as D
     raw = json.dumps({'schema_version': 1, 'assessment': {
-        'current_phase': 'Triage', 'phase_rationale': 'done', 'stack_action': 'push',
+        'current_phase': 'Verify', 'phase_rationale': 'done', 'stack_action': 'push',
         'transition_recommended': True, 'next_phase': 'Collect'}})
     with patch('core.execution_log.log', case), patch.object(D, '_ask', return_value={
             'success': True, 'raw': 'RESULT: ' + raw, 'truncated': True}) as ask:

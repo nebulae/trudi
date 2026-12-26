@@ -144,6 +144,7 @@ def strings_grep(file_path: str, pattern: str, min_length: int = 4, case_insensi
             "exit_code": exit_code,
             "truncated": truncated,
             "cmd": " ; ".join(" ".join(c) for c in cmds),
+            "_argv": cmds, "_argv_filtered": True,
             "retries": 0,
             "elapsed_seconds": round(time.perf_counter() - start, 1),
         }

@@ -34,6 +34,39 @@ def _job_path(job_id: str) -> str:
     return os.path.join(JOBS_DIR, f"{job_id}.json")
 
 
+def _mcp_identity() -> dict:
+    try:
+        from core.execution_log import current_mcp_call, current_mcp_tool
+        return {"mcp_tool": current_mcp_tool.get() or "", "mcp_call": current_mcp_call.get()}
+    except Exception:
+        return {}
+
+
+class _as_invocation:
+    """Record under the invocation that STARTED the job, not the poll that collected it."""
+
+    def __init__(self, state: dict):
+        self.state, self.tokens = state, []
+
+    def __enter__(self):
+        try:
+            from core.execution_log import current_mcp_call, current_mcp_tool
+            if self.state.get("mcp_tool"):
+                self.tokens.append((current_mcp_tool, current_mcp_tool.set(self.state["mcp_tool"])))
+                self.tokens.append((current_mcp_call, current_mcp_call.set(self.state.get("mcp_call"))))
+        except Exception:
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        for var, tok in reversed(self.tokens):
+            try:
+                var.reset(tok)
+            except Exception:
+                pass
+        return False
+
+
 def _new_job_id(tool: str) -> str:
     stem = (tool or "job").replace("/", "_").replace(".", "_")
     return f"{stem}-{os.urandom(6).hex()}"
@@ -85,6 +118,11 @@ def start_job(cmd: list[str], tool: str, timeout: int, output_dir: str,
         "exit_file": exit_file, "started": time.time(),
         "status": "running", "collected": False, "call_id": None,
         "partial_ok": bool(partial_ok),
+        # Replay record: the exact arguments, and the invocation that started
+        # the job — the result is collected later, inside a misc.job_status
+        # call, and must still be recorded as the tool that ran it.
+        "argv": (["sudo"] if needs_sudo else []) + [str(c) for c in cmd],
+        **_mcp_identity(),
     }
     with open(_job_path(job_id), "w") as f:
         json.dump(state, f)
@@ -150,9 +188,12 @@ def job_status(job_id: str) -> dict:
         "cmd": state["cmd"], "output_path": state["output_dir"],
         "_stdout_full": stdout, "_stdout_chars": len(stdout),
     }
+    if state.get("argv"):
+        res["_argv"] = list(state["argv"])
     try:
         from core.executor import _log_tool
-        _log_tool(res)
+        with _as_invocation(state):
+            _log_tool(res)
         cid = res.get("_trudi_call_id")
     except Exception:
         cid = None

@@ -15,6 +15,7 @@ import pytest
 from core.execution_log import ExecutionLog
 from core import mail_roster as MR
 from tools._gates._claims import normalize_claim
+from tests.dair_helpers import dair_cycle
 
 OWNER = "subject@case.example"
 
@@ -23,8 +24,7 @@ OWNER = "subject@case.example"
 def base_log(tmp_path):
     l = ExecutionLog()
     l.configure("CORR-ENG", str(tmp_path / "trace.json"), save_session=False)
-    for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-        l.record_dair_call(cur, "", True, nxt, "", "push", "")
+    dair_cycle(l)
     l.record_dair_call("Analyze", "", False, "", "", "stay", "")
     l.record_reason_call("reason_plan", True, "plan", {})
     l.record_reason_call("reason_synthesize", True, "ok", {})
@@ -33,8 +33,8 @@ def base_log(tmp_path):
 
 def _pre(log):
     from tools.reasoning import reason_pre_report_check
-    if log._current_phase != "Report":
-        log.record_phase_transition("Report", "follow_up_done", trigger="test")
+    if log._current_phase != "Debrief":
+        log.record_phase_transition("Debrief", "follow_up_done", trigger="test")
     with patch("core.execution_log.log", log):
         return reason_pre_report_check()
 

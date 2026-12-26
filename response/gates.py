@@ -145,6 +145,11 @@ def check_operator_text(case_id: str, action_id: str, operator_text: str) -> Opt
             or "user_message" in type_
             or role == "user"
         )
+        # A background-task notification or other harness text arrives through
+        # the same channel and can quote tool output — it is not an approval.
+        from core.mode import is_harness_text
+        if entry.get("operator") is False or is_harness_text(content):
+            continue
         if is_user_entry and action_id in content and "approv" in content.lower():
             matched = True
             break

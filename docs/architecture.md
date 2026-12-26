@@ -150,7 +150,7 @@ what to examine next, and an adversary that challenges every conclusion.
 
 | Component | Purpose | Typical output | Trace entry |
 | --- | --- | --- | --- |
-| DAIR phase director | Maintains the investigation phase model: Triage, Collect, Analyze, Scan, and Report. It challenges whether the investigation is ready to move forward, identifies missing work, and returns `priority_tools` for the next batch. | Phase assessment, transition recommendation, verification challenges, investigation focus, priority tools, curiosity budget | `dair_call` |
+| DAIR phase director | Maintains the stage model — DAIR run as a read-only examination: Verify & Triage, then the response actions loop (Scope, Collect, Analyze, Recommend — DAIR's Scope, Contain, Eradicate, Recover, named for what is actually done — repeated while a pass surfaces new indicators), then Debrief. The server owns the gate (a recorded verdict), the loop's iteration triggers and the exit decision. It challenges whether the investigation is ready to move forward, identifies missing work, and returns `priority_tools` for the next batch. | Phase assessment, transition recommendation, verification challenges, investigation focus, priority tools, curiosity budget | `dair_call` |
 | `reason.*` adversarial reviewer | Provides analytical review around the evidence. It creates initial plans, generates competing hypotheses for the case question and ambiguous artifacts, evaluates whether findings are supported, performs citation/confidence checks, and synthesizes the final report posture. | Plan, hypothesis, finding evaluation, confidence score, citation check, synthesis, pre-report readiness | `reason_call` |
 
 Tool selection is grounded by `tools/tool_capabilities.py`, a curated capability

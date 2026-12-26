@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from core.execution_log import ExecutionLog
+from tests.dair_helpers import dair_cycle
 
 
 @pytest.fixture
@@ -34,15 +35,15 @@ def _dair(log, raw, stack="[]"):
 # ── server-owned phase ─────────────────────────────────────────────────────────
 
 def test_model_echo_does_not_move_the_phase(log):
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     assert log._current_phase == "Collect"
     # 2026-09-23: the agent passed "[]", the model answered "Triage, stay".
-    log.record_dair_call("Triage", "", False, "", "", "stay", "")
+    log.record_dair_call("Verify", "", False, "", "", "stay", "")
     assert log._current_phase == "Collect"
 
 
 def test_dair_prompt_uses_the_recorded_phase_not_the_agents_stack(log):
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     _, user = _dair(log, _raw("Collect", "", "stay"), stack="[]")
     assert "CURRENT PHASE: Collect" in user
 
@@ -50,58 +51,58 @@ def test_dair_prompt_uses_the_recorded_phase_not_the_agents_stack(log):
 # ── Triage only for new scope ──────────────────────────────────────────────────
 
 def test_triage_push_without_reason_is_redirected_to_collect(log):
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     log.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
-    r, _ = _dair(log, _raw("Analyze", "Triage", "push"))
-    assert r["next_phase"] == "Collect" and r["server_override"]["kind"] == "triage_redirected"
+    r, _ = _dair(log, _raw("Analyze", "Verify", "push"))
+    assert r["next_phase"] == "Collect" and r["server_override"]["kind"] == "verify_redirected"
     assert log._current_phase == "Collect"
 
 
 def test_triage_push_with_a_typed_reason_is_kept(log):
-    log.record_dair_call("Triage", "", True, "Collect", "", "push", "")
+    log.record_dair_call("Verify", "", True, "Collect", "", "push", "")
     log.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
-    r, _ = _dair(log, _raw("Analyze", "Triage", "push", triage_reason="new_evidence_item"))
-    assert r["next_phase"] == "Triage" and log._current_phase == "Triage"
+    r, _ = _dair(log, _raw("Analyze", "Verify", "push", triage_reason="new_evidence_item"))
+    assert r["next_phase"] == "Verify" and log._current_phase == "Verify"
 
 
 # ── Report -> Collect ──────────────────────────────────────────────────────────
 
 def test_server_transition_is_recorded_and_replayed(log, tmp_path):
-    for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-        log.record_dair_call(cur, "", True, nxt, "", "push", "")
-    cid = log.record_phase_transition("Collect", "report_follow_up", trigger="ez_evtxecmd")
+    dair_cycle(log)
+    cid = log.record_phase_transition("Collect", "debrief_follow_up", trigger="ez_evtxecmd")
     assert cid and log._current_phase == "Collect"
-    assert [f["phase"] for f in log._phase_stack][-2:] == ["Report", "Collect"]
+    assert [f["phase"] for f in log._phase_stack][-2:] == ["Debrief", "Collect"]
     again = ExecutionLog()
     again.configure("PJ", str(tmp_path / "trace.json"), save_session=False)
     assert again._current_phase == "Collect"           # rehydration replays it
-    log.record_dair_call("Collect", "", False, "Report", "", "pop", "")
-    assert log._current_phase == "Report"
+    log.record_dair_call("Collect", "", False, "Debrief", "", "pop", "")
+    assert log._current_phase == "Debrief"
 
 
 def test_forensic_tool_in_report_moves_to_collect_instead_of_refusing(log):
     from core.middleware import NarrationMiddleware
     from tests.core.test_middleware import _build_context
-    for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-        log.record_dair_call(cur, "", True, nxt, "", "push", "")
+    dair_cycle(log)
     call_next = AsyncMock(return_value={"success": True, "_trudi_call_id": 99})
     with patch("core.execution_log.log", log):
         out = asyncio.run(NarrationMiddleware().on_call_tool(
             _build_context("misc_regripper_hive"), call_next))
     assert call_next.await_count == 1 and log._current_phase == "Collect"
-    assert any(e.get("type") == "phase_transition" and e["reason"] == "report_follow_up"
+    assert any(e.get("type") == "phase_transition" and e["reason"] == "debrief_follow_up"
                for e in log._entries)
     assert "phase_transition" in json.dumps(out)
 
 
-def test_not_ready_pre_report_returns_to_collect(log):
+def test_not_ready_pre_report_stays_in_debrief(log):
+    # A not-ready check does not move the phase: a disposition or a correction
+    # settles many blockers in Debrief. The phase moves when evidence work starts.
     from tools.reasoning import reason_pre_report_check
-    for cur, nxt in (("Triage", "Collect"), ("Collect", "Analyze"), ("Analyze", "Report")):
-        log.record_dair_call(cur, "", True, nxt, "", "push", "")
+    dair_cycle(log)
     with patch("core.execution_log.log", log):
         r = reason_pre_report_check()
-    assert not r["ready_to_report"] and r["phase_returned_to"] == "Collect"
-    assert log._current_phase == "Collect" and log._phase_stack[-2]["phase"] == "Report"
+    assert not r["ready_to_report"] and r["phase"] == "Debrief" and "phase_returned_to" not in r
+    assert log._current_phase == "Debrief"
+    assert not [e for e in log._entries if e.get("type") == "phase_transition"]
 
 
 # ── background jobs ────────────────────────────────────────────────────────────
@@ -189,8 +190,9 @@ def test_phase_the_server_recorded_counts_as_entered(log):
     # model answer was 'stay' (server-applied), so it was not a recommended
     # push; phase coverage then refused Report as 'never entered Collect'.
     from tools.dair import missing_report_phases
-    log.record_dair_call("Triage", "", False, "", "", "stay", "")
-    log.record_dair_call("Triage", "", False, "Collect", "", "stay", "")
+    log.record_dair_call("Verify", "", False, "", "", "stay", "")
+    log.record_dair_call("Verify", "", False, "Collect", "", "stay", "")
     log._entries[-1]["dair_phase"] = "Collect"            # the server applied the move
     log.record_dair_call("Collect", "", True, "Analyze", "", "push", "")
-    assert missing_report_phases(log._entries) == []
+    # Collect counts as entered (the server stamped it); Scope never was.
+    assert missing_report_phases(log._entries) == ["Scope"]

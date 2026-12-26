@@ -33,11 +33,12 @@ from ._entities import norm_entity
 
 KINDS = ("positive", "negative")
 CATEGORIES = ("exfil", "logon_auth", "identity", "persistence", "device_initial_access",
-              "execution", "delivery", "destruction", "attribution", "privilege_escalation",
-              "other")
+              "initial_access", "execution", "delivery", "destruction", "attribution",
+              "privilege_escalation", "other")
 ACTS = ("presence", "execution", "timeline", "account_creation", "persistence_install",
         "logon", "egress", "delivery", "possession", "c2", "lateral_movement",
-        "credential_access", "privilege_escalation", "destruction", "attribution", "other")
+        "credential_access", "privilege_escalation", "destruction", "attribution",
+        "initial_access", "other")
 ACTOR_KINDS = ("human", "account", "process", "device", "system", "unknown")
 SESSION_TYPES = ("interactive", "remote_interactive", "network", "service", "unknown")
 CHANNELS = ("removable", "cloud", "email", "web", "ftp", "chat", "c2", "other")

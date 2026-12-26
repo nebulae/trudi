@@ -41,7 +41,7 @@ def test_record_finding_with_input_call_ids(log, tmp_path):
     """A finding can carry both linked_call_id (1:1 primary evidence) and
     input_call_ids (N:M complete lineage) on the same entry — they're
     complementary, not alternatives."""
-    log.record_dair_call("Triage", "", False, "", "", "stay", "")
+    log.record_dair_call("Verify", "", False, "", "", "stay", "")
     tid = log.record_tool_call("vol psscan", True, False, 0, 0,
                                 input_call_ids=[1])
     log.record_finding(
@@ -68,7 +68,7 @@ def test_record_self_correction_stores_input_call_ids(log):
 
 def test_record_dair_call_stores_input_call_ids(log):
     log.record_dair_call(
-        current_phase="Triage", phase_rationale="", transition_recommended=False,
+        current_phase="Verify", phase_rationale="", transition_recommended=False,
         next_phase="", transition_rationale="", stack_action="stay",
         investigation_focus="", input_call_ids=[1, 2, 3, 4, 5],
     )

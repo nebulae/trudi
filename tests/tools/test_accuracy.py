@@ -20,7 +20,7 @@ def _configure_log(tmp_path, findings):
     """Configure a fresh ExecutionLog with a dair_call seed and given findings."""
     l = ExecutionLog()
     l.configure("TEST", str(tmp_path / "trace.json"))
-    l.record_dair_call("Triage", "", False, "", "", "stay", "")
+    l.record_dair_call("Verify", "", False, "", "", "stay", "")
     for desc, conf in findings:
         l.record_finding(desc, conf, "test")
     return l
