@@ -3118,9 +3118,8 @@ def report_phase_refusal(log, tool: str) -> dict | None:
     return {"success": False, "gate": "report_phase_required", "current_phase": phase,
             "error": (f"{tool} refused: it is only callable in Report phase. Current "
                       f"(server-recorded) DAIR phase: {phase or 'unknown'}. Finish that "
-                      f"phase's work order, then call dair_assess "
-                      f"(stack_action='pop' when the follow-up is done) until it moves the "
-                      f"investigation into Report.")}
+                      "phase's work order, then call dair_assess again with the results. "
+                      "Follow its guidance until the investigation reaches Report.")}
 
 
 @mcp.tool()
